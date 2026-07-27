@@ -74,4 +74,22 @@ describe("pict extension tool-result contract", () => {
       error: expect.stringContaining("at least two parameters")
     });
   });
+
+  it("returns text content for an unknown preset", async () => {
+    const tool = await loadPairwiseTool();
+    const result = await tool.execute("pairwise-unknown-preset", {
+      preset: "not-a-real-preset"
+    }) as {
+      content?: Array<{ type: string; text: string }>;
+      details?: { ok: boolean; error: string };
+    };
+
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("Unknown preset 'not-a-real-preset'") })
+    ]);
+    expect(result.details).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Unknown preset 'not-a-real-preset'")
+    });
+  });
 });
