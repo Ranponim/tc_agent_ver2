@@ -318,7 +318,104 @@ describe("summarizeAndPromote", () => {
 
       expect(out.artifacts).toHaveLength(1);
       expect((out.artifacts as Array<{ name: string }>)[0].name).toContain("design_pairwise_tests-matrix");
-      expect(await store.listByRun("run_pi")).toHaveLength(1);
+      const [artifact] = await store.listByRun("run_pi");
+      expect(artifact).toBeDefined();
+      const storedContent = await store.read(artifact.artifactId);
+      expect(Buffer.from(storedContent!).toString("utf8")).toBe(matrix);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reuses the persisted artifact when a tool result is replayed after ordered-event reconstruction", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const runId = "run_replayed_result";
+      const matrix = "# Pairwise matrix\n\n| A | B |\n| --- | --- |\n| a1 | b1 |\n".padEnd(400, "row\n");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: {
+          toolCallId: "call_replayed_result",
+          content: [{ type: "text", text: JSON.stringify({ matrix }) }]
+        }
+      };
+      const emitted: EventInput[] = [];
+      const createContext = (artifactStore: LocalArtifactStore): RuntimeContext => ({
+        runId,
+        inputPath: "/tmp/input",
+        signal: new AbortController().signal,
+        artifactStore,
+        emit: async input => {
+          emitted.push(input);
+          return {
+            schemaVersion: 1,
+            eventId: `event_${emitted.length}`,
+            runId,
+            sequence: emitted.length,
+            occurredAt: new Date().toISOString(),
+            ...input
+          } as RuntimeEvent;
+        },
+        requestApproval: async () => ({ kind: "approved" })
+      });
+
+      const firstOrdered = new OrderedUpstreamEvents(createContext(store), "test-adapter");
+      await firstOrdered.enqueue(
+        event,
+        { nodeId: "node_1", type: "tool.finished", payload: { toolName: "pairwise" } }
+      );
+      await firstOrdered.drain();
+
+      const reconstructedStore = new LocalArtifactStore(join(dir, "artifacts"));
+      await reconstructedStore.initialize();
+      const replayedOrdered = new OrderedUpstreamEvents(createContext(reconstructedStore), "test-adapter");
+      await replayedOrdered.enqueue(
+        event,
+        { nodeId: "node_1", type: "tool.finished", payload: { toolName: "pairwise" } }
+      );
+      await replayedOrdered.drain();
+
+      const artifacts = await reconstructedStore.listByRun(runId);
+      expect(artifacts).toHaveLength(1);
+      const createdIds = emitted
+        .filter(input => input.type === "artifact.created")
+        .map(input => (input.payload as { artifactId: string }).artifactId);
+      expect(createdIds).toEqual([artifacts[0].artifactId, artifacts[0].artifactId]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("promotes sufficiently long plain Markdown content without JSON", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const markdown = [
+        "# Pairwise test report",
+        "",
+        "| Case | Browser | Locale |",
+        "| --- | --- | --- |",
+        "| 1 | Chrome | ko-KR |",
+        "| 2 | Firefox | en-US |"
+      ].join("\n").padEnd(300, "\n- verified");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: {
+          toolCallId: "call_plain_markdown",
+          content: markdown
+        }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_plain_markdown",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out.artifacts).toHaveLength(1);
+      const [artifact] = await store.listByRun("run_plain_markdown");
+      expect(artifact.name).toContain("reporter-content");
+      const storedContent = await store.read(artifact.artifactId);
+      expect(Buffer.from(storedContent!).toString("utf8")).toBe(markdown);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -395,14 +492,14 @@ describe("summarizeAndPromote", () => {
     }
   });
 
-  it("tolerates non-JSON result text without throwing", async () => {
+  it("does not promote short non-JSON status text", async () => {
     const { dir, store } = await setupStore();
     try {
       const event = {
         type: "tool_execution_end",
         toolResult: {
           toolCallId: "c4",
-          content: [{ type: "text", text: "not-json at all" }]
+          content: [{ type: "text", text: "Generated 4 cases" }]
         }
       };
       const out = await summarizeAndPromote(event, { runId: "run_test", artifactStore: store });

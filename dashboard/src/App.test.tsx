@@ -197,6 +197,7 @@ describe("Runtime Observatory", () => {
     expect(await screen.findAllByText("COMPLETED WITH WARNINGS")).toHaveLength(2);
     expect(await screen.findByText("Run completed with warnings")).toBeVisible();
     expect(screen.getByText("Pi stopped after writing the report")).toBeVisible();
+    expect(screen.getByText("1 generated artifact")).toBeVisible();
     expect(screen.getByTestId("run-artifact-count")).toHaveTextContent("1 artifact");
     expect(screen.getByTestId("run-artifact-link")).toHaveAttribute("href", "/artifacts/artifact_report");
   });

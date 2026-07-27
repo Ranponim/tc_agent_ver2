@@ -29,6 +29,7 @@
  *   surfaced on the run summary view.
  */
 
+import { createHash } from "node:crypto";
 import type { ArtifactMetadata, ArtifactStore } from "../contracts.js";
 
 const MAX_FIELD = 500;
@@ -37,6 +38,7 @@ const MAX_TEXT = 20000;
 const EXCLUDED_KEYS = new Set(["entries", "toolCalls"]);
 
 const DELIVERABLE_FIELDS = ["matrix", "markdown", "report", "output", "document"] as const;
+const PROMOTABLE_FIELDS = [...DELIVERABLE_FIELDS, "content"] as const;
 const MIN_DELIVERABLE_LENGTH = 200;
 
 export function summarizeUpstreamPayload(event: Record<string, unknown>): Record<string, unknown> {
@@ -349,15 +351,23 @@ async function promoteDeliverables(
   const toolName = sanitizeName(
     options.toolName ?? (typeof summary.toolName === "string" ? summary.toolName : "skill")
   );
+  const toolCallId = resolveToolCallId(event, summary);
   const artifacts: ArtifactMetadata[] = [];
-  for (const field of DELIVERABLE_FIELDS) {
+  for (const field of PROMOTABLE_FIELDS) {
     const value = source[field];
     if (typeof value !== "string") continue;
     if (value.length < MIN_DELIVERABLE_LENGTH) continue;
     try {
+      const artifactName = deliverableArtifactName(options.runId, toolCallId ?? value, field, toolName);
+      const existing = (await artifactStore.listByRun(options.runId))
+        .find(artifact => artifact.name === artifactName);
+      if (existing) {
+        artifacts.push(existing);
+        continue;
+      }
       const artifact = await artifactStore.put(
         options.runId,
-        `${toolName}-${field}-${Date.now()}.md`,
+        artifactName,
         value,
         "text/markdown;charset=utf-8",
         "skill-output"
@@ -383,7 +393,7 @@ function resolveDeliverableSource(event: Record<string, unknown>): Record<string
       const parsed = JSON.parse(contentText);
       if (isPlainObject(parsed) && hasDeliverableField(parsed)) return parsed;
     } catch {
-      /* not JSON */
+      if (contentText.length >= MIN_DELIVERABLE_LENGTH) return { content: contentText };
     }
   }
   return undefined;
@@ -409,4 +419,31 @@ function extractRawContent(content: unknown): string {
 function sanitizeName(name: string): string {
   const normalized = name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40);
   return normalized || "skill";
+}
+
+function resolveToolCallId(
+  event: Record<string, unknown>,
+  summary: Record<string, unknown>
+): string | undefined {
+  if (typeof summary.toolCallId === "string") return summary.toolCallId;
+  if (typeof event.toolCallId === "string") return event.toolCallId;
+  const toolCall = isPlainObject(event.toolCall) ? event.toolCall : undefined;
+  if (typeof toolCall?.id === "string") return toolCall.id;
+  for (const result of [event.toolResult, event.result]) {
+    if (isPlainObject(result) && typeof result.toolCallId === "string") return result.toolCallId;
+  }
+  return undefined;
+}
+
+function deliverableArtifactName(
+  runId: string,
+  toolCallIdentity: string,
+  field: string,
+  toolName: string
+): string {
+  const identity = createHash("sha256")
+    .update(JSON.stringify([runId, toolCallIdentity, field]))
+    .digest("hex")
+    .slice(0, 20);
+  return `${toolName}-${field}-${identity}.md`;
 }
