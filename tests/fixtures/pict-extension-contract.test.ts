@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import extension from "pict-test-designer-extension";
 
 vi.mock("typebox", () => ({
   Type: {
@@ -16,7 +17,6 @@ interface RegisteredTool {
 
 async function loadPairwiseTool(): Promise<RegisteredTool> {
   let registeredTool: RegisteredTool | undefined;
-  const extension = (await import("/@fs/C:/Users/aruca/.pi/agent/extensions/pict-test-designer.ts")).default;
 
   extension({
     registerTool(tool: RegisteredTool) {
