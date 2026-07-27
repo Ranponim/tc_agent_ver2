@@ -1,0 +1,79 @@
+# Car Company Popularity Ranking - PICT Model
+# 3개 자동차 회사의 인기도를 평가하기 위한 페어와이즈 조합 모델
+
+# ----- 비교 대상 자동차 회사 -----
+Company: Tesla, Toyota, BMW
+
+# ----- 평가 파라미터 (Popularity Criteria) -----
+
+# 1. 연간 판매량 (Annual Sales Volume)
+AnnualSales: VeryHigh, High, Medium, Low
+
+# 2. 시장 점유율 (Market Share)
+MarketShare: Leader, Strong, Modest, Niche
+
+# 3. 브랜드 인지도 (Brand Recognition)
+BrandRecognition: Global, Regional, Local
+
+# 4. EV/기술 혁신 (EV/Technology Innovation)
+TechInnovation: Pioneer, FastFollower, Traditional
+
+# 5. 가격대 (Price Segment)
+PriceSegment: Luxury, Premium, MidRange, Budget
+
+# 6. 고객 만족도 (Customer Satisfaction)
+CustomerSat: Excellent, Good, Average
+
+# 7. 신뢰성 (Reliability)
+Reliability: Excellent, Good, Average
+
+# 8. 글로벌 확대 (Global Presence)
+GlobalPresence: Worldwide, MultiContinent, SingleRegion
+
+# 9. 소셜 미디어 화제성 (Social Media Buzz)
+SocialBuzz: Viral, High, Medium, Low
+
+# 10. 산업 awards (Industry Awards)
+Awards: Many, Few, None
+
+# ----- 제약 조건 (Business Rules) -----
+
+# Tesla는 EV 기술의 선구자 (Pioneer)
+IF [Company] = "Tesla" THEN [TechInnovation] = "Pioneer";
+
+# Toyota는 전통적인 자동차 회사로 분류
+IF [Company] = "Toyota" THEN [TechInnovation] IN {FastFollower, Traditional};
+
+# BMW는 럭셔리/프리미엄 포지셔닝
+IF [Company] = "BMW" THEN [PriceSegment] IN {Luxury, Premium};
+
+# Tesla는 럭셔리/프리미엄 가격대
+IF [Company] = "Tesla" THEN [PriceSegment] IN {Luxury, Premium};
+
+# 럭셔리 브랜드는 글로벌 인지도 필수
+IF [PriceSegment] = "Luxury" THEN [BrandRecognition] = "Global";
+
+# 글로벌 브랜드는 최소 MultiContinent 이상의 글로벌 확대
+IF [BrandRecognition] = "Global" THEN [GlobalPresence] <> "SingleRegion";
+
+# Premium 가격대는 Global 또는 Regional 브랜드 가능
+IF [PriceSegment] = "Premium" THEN [BrandRecognition] <> "Local";
+
+# 예산 가격대 브랜드는 보통 인지도 제한적
+IF [PriceSegment] = "Budget" THEN [BrandRecognition] <> "Global";
+
+# 매우 높은 판매량은 Leader 또는 Strong 시장점유율 필요
+IF [AnnualSales] = "VeryHigh" THEN [MarketShare] IN {Leader, Strong};
+
+# Pioneer(선구자)는 소셜미디어 화제성 높음
+IF [TechInnovation] = "Pioneer" THEN [SocialBuzz] <> "Low";
+
+# 신뢰성과 고객만족도는 양의 상관관계
+IF [Reliability] = "Excellent" THEN [CustomerSat] <> "Average";
+IF [CustomerSat] = "Excellent" THEN [Reliability] <> "Average";
+
+# 럭셔리 브랜드는 좋은 신뢰성 필요
+IF [PriceSegment] = "Luxury" THEN [Reliability] <> "Average";
+
+# Budget 가격대는 평균 신뢰성 가능
+IF [PriceSegment] = "Budget" THEN [Reliability] <> "Excellent";

@@ -1,0 +1,96 @@
+export type RunStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "rejected" | "cancelled";
+export type RunMode = "test" | "omp-rpc" | "pi-rpc";
+
+export type OracleQuestion = "approve" | "reject" | "modify" | "review";
+export type OracleRecommendation = "approve" | "reject" | "modify" | "review";
+
+export interface OracleAdvice {
+  recommendation: OracleRecommendation;
+  rationale: string;
+  confidence: number;
+  evidence: string[];
+  provider: string;
+  model: string;
+  question: OracleQuestion;
+  rawText: string;
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number; costUsd?: number };
+}
+
+export interface RuntimeModeInfo {
+  mode: RunMode;
+  source: string;
+  enabled: boolean;
+}
+
+export interface RuntimeInfo {
+  modes: RuntimeModeInfo[];
+  defaultMode: RunMode;
+  llm: { id: string; displayName: string; model: string } | null;
+}
+
+export interface ApprovalState {
+  approvalId: string;
+  subject: string;
+  reason: string;
+  evidence: string[];
+  editableFields: string[];
+  requestedAt: string;
+}
+
+export interface RunSummary {
+  runId: string;
+  mode: RunMode;
+  status: RunStatus;
+  inputPath: string;
+  startedAt: string;
+  finishedAt?: string;
+  currentNodeId?: string;
+  approval?: ApprovalState;
+  error?: string;
+  artifacts?: ArtifactMetadata[];
+}
+
+export interface RuntimeEvent {
+  schemaVersion: 1;
+  eventId: string;
+  runId: string;
+  sequence: number;
+  nodeId: string;
+  parentNodeId?: string;
+  type: string;
+  source: string;
+  payload: unknown;
+  visibility: "summary" | "evidence" | "redacted";
+  causationId?: string;
+  occurredAt: string;
+}
+
+export interface ArtifactMetadata {
+  artifactId: string;
+  runId: string;
+  name: string;
+  kind: string;
+  uri: string;
+  contentType: string;
+  size: number;
+  sha256: string;
+  createdAt: string;
+}
+
+export type CommandName = "approve" | "reject" | "modify" | "resume" | "cancel" | "take-control";
+
+export interface CommandRequest {
+  expectedSequence: number;
+  commandId?: string;
+  actor?: { id: string; role: string };
+  payload?: Record<string, unknown>;
+}
+
+export interface TreeNode {
+  nodeId: string;
+  parentNodeId?: string;
+  label: string;
+  status: "running" | "completed" | "waiting" | "failed" | "cancelled";
+  lastEvent: RuntimeEvent;
+  eventCount: number;
+}

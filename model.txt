@@ -1,0 +1,13 @@
+# Login Function PICT Model
+Username:       Valid, Invalid, Empty, Locked
+Password:       Valid, Invalid, Empty
+TwoFactorAuth:  Enabled, Disabled
+RememberMe:     Checked, Unchecked
+PrevFailures:   0, 1, 4, 5
+
+# Constraints
+IF [Username] = "Locked" THEN [Password] = "Invalid";
+IF [Username] = "Empty" THEN [Password] = "Empty";
+IF [Password] = "Valid" THEN [Username] = "Valid";
+IF [PrevFailures] = "5" THEN [Username] = "Valid";
+IF [PrevFailures] = "5" THEN [Password] = "Invalid";

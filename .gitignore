@@ -1,0 +1,22 @@
+node_modules/
+dist/
+data/
+.playwright-mcp/
+.omo/
+.worktrees/
+.superpowers/
+
+# Local process output and environment files
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor and OS state
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Accidental Windows drive-path artifact
+D/

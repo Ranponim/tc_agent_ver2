@@ -1,0 +1,46 @@
+# ============================================
+# PICT Model: Login Function Test Design
+# ============================================
+# Requirements:
+#   - Username / Password 입력
+#   - 2FA (Two-Factor Authentication) 활성/비활성
+#   - Remember Me 옵션
+#   - 5회 연속 실패 시 계정 잠금
+# ============================================
+
+# ---------- Parameters (Equivalence Partitioning) ----------
+
+# Username: 정상/오류/공백/존재하지않음
+Username: Valid, Invalid, Empty, NonExistent
+
+# Password: 정상/오류/공백/형식불일치
+Password: Valid, Invalid, Empty, WrongFormat
+
+# 2FA: 사용자가 사전에 설정한 2FA 활성 여부
+TwoFactorAuth: Active, Inactive
+
+# Remember Me: 브라우저/디바이스 신뢰 옵션
+RememberMe: Checked, Unchecked
+
+# PreviousFailedAttempts: 직전까지 실패한 횟수 (경계값 포함)
+PreviousFailedAttempts: 0, 1, 4, 5, 6
+
+# ---------- Constraints (Business Rules) ----------
+
+# [Rule 1] Username이 Empty이면 Password도 Empty여야 함 (둘 다 비면 단일 에러)
+IF [Username] = "Empty" THEN [Password] = "Empty";
+
+# [Rule 2] Username이 Empty면 2FA 단계로 진행 불가 (자격증명에서 차단)
+IF [Username] = "Empty" THEN [TwoFactorAuth] <> "Active";
+
+# [Rule 3] 5회 실패 = 잠금, 6회 실패 = 이미 잠금 상태
+#          → 잠금 상태에서는 자격증명/2FA/RememberMe 결과가 모두 "Locked"로 종결
+IF [PreviousFailedAttempts] = "5" THEN [PreviousFailedAttempts] <> "0";
+IF [PreviousFailedAttempts] = "6" THEN [PreviousFailedAttempts] <> "0";
+
+# [Rule 4] 잠금(5, 6)된 상태에서는 RememberMe 의미 없음 (로그인 실패 종결)
+IF [PreviousFailedAttempts] IN {"5", "6"} THEN [RememberMe] = "Unchecked";
+
+# [Rule 5] 자격증명이 비정상(Invalid/Empty/WrongFormat)인 경우 2FA 단계 도달 불가
+IF [Username] = "Invalid" OR [Username] = "NonExistent" OR [Password] = "Invalid" OR [Password] = "WrongFormat" THEN [TwoFactorAuth] <> "Active";
+IF [Password] = "Empty" THEN [TwoFactorAuth] <> "Active";

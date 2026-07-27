@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Runtime Observatory - Executions</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+          darkMode: "class",
+          theme: {
+            extend: {
+              "colors": {
+                      "on-error": "#ffffff",
+                      "on-tertiary-fixed-variant": "#474747",
+                      "primary": "#000000",
+                      "surface-container-highest": "#e4e2e4",
+                      "inverse-primary": "#c6c6c6",
+                      "primary-fixed-dim": "#c6c6c6",
+                      "error": "#ba1a1a",
+                      "on-secondary-fixed-variant": "#00458e",
+                      "tertiary-fixed-dim": "#c6c6c6",
+                      "inverse-surface": "#303032",
+                      "secondary": "#005cba",
+                      "outline-variant": "#cfc4c5",
+                      "tertiary-fixed": "#e2e2e2",
+                      "on-error-container": "#93000a",
+                      "surface-bright": "#fcf8fb",
+                      "on-primary": "#ffffff",
+                      "background": "#fcf8fb",
+                      "surface-variant": "#e4e2e4",
+                      "on-tertiary-fixed": "#1b1b1b",
+                      "inverse-on-surface": "#f3f0f2",
+                      "on-tertiary": "#ffffff",
+                      "surface-container-low": "#f6f3f5",
+                      "outline": "#7e7576",
+                      "on-tertiary-container": "#848484",
+                      "on-surface": "#1b1b1d",
+                      "secondary-container": "#5095fe",
+                      "secondary-fixed": "#d7e3ff",
+                      "glass-bg": "rgba(255, 255, 255, 0.72)",
+                      "surface": "#fcf8fb",
+                      "primary-container": "#1b1b1b",
+                      "surface-container-high": "#eae7ea",
+                      "on-surface-variant": "#4c4546",
+                      "on-secondary-container": "#002d61",
+                      "border-subtle": "#D2D2D7",
+                      "surface-tint": "#5e5e5e",
+                      "surface-gray": "#F5F5F7",
+                      "tertiary": "#000000",
+                      "tertiary-container": "#1b1b1b",
+                      "surface-container-lowest": "#ffffff",
+                      "on-primary-fixed": "#1b1b1b",
+                      "surface-container": "#f0edef",
+                      "primary-fixed": "#e2e2e2",
+                      "on-secondary": "#ffffff",
+                      "error-container": "#ffdad6",
+                      "on-primary-container": "#848484",
+                      "on-background": "#1b1b1d",
+                      "surface-dim": "#dcd9dc",
+                      "on-primary-fixed-variant": "#474747",
+                      "on-secondary-fixed": "#001b3e",
+                      "secondary-fixed-dim": "#aac7ff"
+              },
+              "borderRadius": {
+                      "DEFAULT": "0.25rem",
+                      "lg": "0.5rem",
+                      "xl": "0.75rem",
+                      "full": "9999px"
+              },
+              "spacing": {
+                      "base": "8px",
+                      "margin-mobile": "20px",
+                      "container-max": "1400px",
+                      "gutter": "24px",
+                      "margin-desktop": "40px",
+                      "section-gap": "120px"
+              },
+              "fontFamily": {
+                      "body-lg": [
+                              "Inter"
+                      ],
+                      "headline-xl": [
+                              "Inter"
+                      ],
+                      "label-md": [
+                              "Inter"
+                      ],
+                      "display-lg": [
+                              "Inter"
+                      ],
+                      "label-sm": [
+                              "Inter"
+                      ],
+                      "body-md": [
+                              "Inter"
+                      ],
+                      "display-lg-mobile": [
+                              "Inter"
+                      ],
+                      "headline-lg": [
+                              "Inter"
+                      ]
+              },
+              "fontSize": {
+                      "body-lg": [
+                              "19px",
+                              {
+                                      "lineHeight": "1.5",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "headline-xl": [
+                              "32px",
+                              {
+                                      "lineHeight": "1.2",
+                                      "letterSpacing": "-0.01em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "label-md": [
+                              "14px",
+                              {
+                                      "lineHeight": "1.3",
+                                      "letterSpacing": "0.02em",
+                                      "fontWeight": "500"
+                              }
+                      ],
+                      "display-lg": [
+                              "56px",
+                              {
+                                      "lineHeight": "1.1",
+                                      "letterSpacing": "-0.02em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "label-sm": [
+                              "12px",
+                              {
+                                      "lineHeight": "1.2",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "body-md": [
+                              "17px",
+                              {
+                                      "lineHeight": "1.47",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "display-lg-mobile": [
+                              "40px",
+                              {
+                                      "lineHeight": "1.1",
+                                      "letterSpacing": "-0.01em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "headline-lg": [
+                              "24px",
+                              {
+                                      "lineHeight": "1.3",
+                                      "fontWeight": "600"
+                              }
+                      ]
+              }
+            }
+          }
+        }
+    </script>
+<style>
+        body {
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+        /* Custom scrollbar for timeline */
+        .scrollbar-hide::-webkit-scrollbar {
+            display: none;
+        }
+        .scrollbar-hide {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="bg-surface-gray text-on-surface font-body-lg min-h-screen flex flex-col selection:bg-secondary selection:text-on-secondary">
+<!-- TopNavBar -->
+<header class="bg-glass-bg dark:bg-primary backdrop-blur-xl border-b border-border-subtle dark:border-outline-variant flat no shadows fixed top-0 left-0 w-full z-50 flex justify-between items-center px-margin-desktop h-16">
+<div class="flex items-center gap-8">
+<div class="flex items-center gap-3">
+<span class="material-symbols-outlined text-primary dark:text-on-primary text-3xl" style="font-variation-settings: 'FILL' 1;">change_history</span>
+<span class="font-headline-lg text-headline-lg font-black tracking-tight text-on-surface dark:text-on-primary">Runtime Observatory</span>
+</div>
+<nav class="hidden md:flex items-center gap-6 h-full pt-1">
+<a class="text-on-surface-variant dark:text-outline hover:text-primary dark:hover:text-on-primary font-label-md text-label-md hover:bg-surface-container-highest dark:hover:bg-primary-container transition-colors px-3 py-1.5 rounded-lg" href="#">Dashboard</a>
+<!-- Active Navigation Item -->
+<a class="text-primary dark:text-on-primary border-b-2 border-primary dark:border-on-primary pb-1 font-label-md text-label-md px-1 h-full flex items-center mt-0.5" href="#">Executions</a>
+<a class="text-on-surface-variant dark:text-outline hover:text-primary dark:hover:text-on-primary font-label-md text-label-md hover:bg-surface-container-highest dark:hover:bg-primary-container transition-colors px-3 py-1.5 rounded-lg" href="#">Settings</a>
+</nav>
+</div>
+<div class="flex items-center gap-4">
+<button class="font-label-md text-label-md text-on-surface border border-border-subtle rounded-full px-5 py-2 hover:bg-surface-container-highest transition-colors scale-98 transition-transform duration-200 flex items-center gap-2">
+<div class="w-2 h-2 rounded-full bg-secondary"></div>
+                STREAM LIVE
+            </button>
+<button class="font-label-md text-label-md bg-primary text-on-primary rounded-full px-5 py-2 hover:opacity-90 transition-opacity scale-98 transition-transform duration-200 flex items-center gap-2 shadow-sm">
+<span class="material-symbols-outlined text-[18px]">add</span>
+                NEW TEST RUN
+            </button>
+</div>
+</header>
+<!-- Main Content Canvas -->
+<main class="flex-1 pt-24 pb-12 px-margin-desktop max-w-container-max mx-auto w-full flex flex-col gap-6">
+<!-- Top Row: 3 Columns -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+<!-- Left Column: Active Runs -->
+<section class="lg:col-span-3 bg-surface-container-lowest border border-border-subtle rounded-xl shadow-[0_4px_24px_rgba(0,0,0,0.02)] overflow-hidden flex flex-col h-[600px]">
+<div class="p-5 border-b border-border-subtle flex justify-between items-center bg-surface-bright">
+<div>
+<div class="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider mb-1">Executions</div>
+<h2 class="font-headline-lg text-headline-lg text-on-surface">Active Runs</h2>
+</div>
+<div class="bg-surface-container-low text-on-surface-variant px-3 py-1 rounded-full font-label-sm text-label-sm border border-border-subtle">
+                        03
+                    </div>
+</div>
+<div class="flex-1 overflow-y-auto p-3 space-y-2">
+<!-- Run Item 1 (Active) -->
+<div class="p-4 rounded-xl border border-secondary bg-surface-container-low flex flex-col gap-2 cursor-pointer relative overflow-hidden transition-colors">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-secondary"></div>
+<div class="flex justify-between items-start pl-2">
+<span class="font-label-md text-label-md text-on-surface font-semibold">run_a5e98838-5e8</span>
+<span class="font-label-sm text-label-sm text-secondary-container">COMPLETED</span>
+</div>
+<div class="flex items-center gap-2 pl-2">
+<div class="w-2 h-2 rounded-full bg-secondary-container"></div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">TEST • 오후 08:35:14</span>
+</div>
+</div>
+<!-- Run Item 2 -->
+<div class="p-4 rounded-xl border border-transparent hover:bg-surface-container flex flex-col gap-2 cursor-pointer transition-colors">
+<div class="flex justify-between items-start pl-3">
+<span class="font-label-md text-label-md text-on-surface font-semibold">run_eb1e4707-f92</span>
+<span class="font-label-sm text-label-sm text-error">REJECTED</span>
+</div>
+<div class="flex items-center gap-2 pl-3">
+<div class="w-2 h-2 rounded-full bg-error"></div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">TEST • 오후 08:33:30</span>
+</div>
+</div>
+<!-- Run Item 3 -->
+<div class="p-4 rounded-xl border border-transparent hover:bg-surface-container flex flex-col gap-2 cursor-pointer transition-colors">
+<div class="flex justify-between items-start pl-3">
+<span class="font-label-md text-label-md text-on-surface font-semibold">run_d272293a-fe8</span>
+<span class="font-label-sm text-label-sm text-secondary-container">COMPLETED</span>
+</div>
+<div class="flex items-center gap-2 pl-3">
+<div class="w-2 h-2 rounded-full bg-secondary-container"></div>
+<span class="font-label-sm text-label-sm text-on-surface-variant">TEST • 오후 08:29:20</span>
+</div>
+</div>
+</div>
+</section>
+<!-- Center Column: Execution Graph -->
+<section class="lg:col-span-6 bg-surface-container-lowest border border-border-subtle rounded-xl shadow-[0_4px_24px_rgba(0,0,0,0.02)] overflow-hidden flex flex-col h-[600px]">
+<div class="p-6 border-b border-border-subtle flex justify-between items-start bg-surface-bright">
+<div>
+<div class="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider mb-1">Execution Graph</div>
+<h2 class="font-headline-lg text-headline-lg text-on-surface mb-4">RUN_A5E98838-5E8</h2>
+<div class="flex flex-wrap gap-4 font-mono text-[12px] text-on-surface-variant">
+<span class="flex gap-2"><b>INPUT</b> D:\Coding\tc_agent_ver2\fixtures\sample-design.md</span>
+<span class="flex gap-2"><b>MODE</b> test</span>
+<span class="flex gap-2"><b>SEQ</b> 030</span>
+</div>
+</div>
+<div class="border border-border-subtle text-on-surface px-4 py-1.5 rounded-full font-label-sm text-label-sm uppercase tracking-wider">
+                        COMPLETED
+                    </div>
+</div>
+<div class="flex-1 p-8 overflow-y-auto relative">
+<!-- Vertical Timeline Line -->
+<div class="absolute left-10 top-12 bottom-12 w-px bg-border-subtle"></div>
+<div class="space-y-6 relative z-10">
+<!-- Node 1 -->
+<div class="flex items-center justify-between group cursor-default">
+<div class="flex items-center gap-4">
+<div class="w-5 h-5 rounded-full bg-surface-container-lowest border-2 border-secondary-container z-10 flex items-center justify-center">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary-container"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface uppercase tracking-wide">RUN / STARTED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">01</span>
+</div>
+<!-- Node 2 -->
+<div class="flex items-center justify-between group cursor-default pt-2">
+<div class="flex items-center gap-4">
+<div class="w-5 h-5 rounded-full bg-surface-container-lowest border-2 border-secondary-container z-10 flex items-center justify-center">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary-container"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface uppercase tracking-wide">DOCUMENT PREPROCESSING</span>
+</div>
+<span class="font-mono text-[12px] text-outline">02</span>
+</div>
+<!-- Sub-nodes (Indented) -->
+<div class="pl-9 space-y-4 pt-1">
+<div class="flex items-center justify-between group cursor-default">
+<div class="flex items-center gap-4">
+<div class="w-4 h-4 rounded-full bg-surface-container-lowest border border-outline z-10 flex items-center justify-center">
+<div class="w-1 h-1 rounded-full bg-outline"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface-variant uppercase">HARNESS / PLAN / FINISHED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">02</span>
+</div>
+<div class="flex items-center justify-between group cursor-default">
+<div class="flex items-center gap-4">
+<div class="w-4 h-4 rounded-full bg-surface-container-lowest border border-outline z-10 flex items-center justify-center">
+<div class="w-1 h-1 rounded-full bg-outline"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface-variant uppercase">HARNESS / BUILD / FINISHED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">07</span>
+</div>
+</div>
+<!-- Node 3 -->
+<div class="flex items-center justify-between group cursor-default pt-2">
+<div class="flex items-center gap-4">
+<div class="w-5 h-5 rounded-full bg-surface-container-lowest border-2 border-secondary-container z-10 flex items-center justify-center">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary-container"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface uppercase tracking-wide">APPROVAL / APPROVED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">05</span>
+</div>
+<!-- Node 4 (Active/Highlighted) -->
+<div class="flex items-center justify-between bg-surface-container-low -mx-4 px-4 py-3 rounded-lg border border-border-subtle mt-4 mb-2">
+<div class="flex items-center gap-4">
+<div class="w-5 h-5 rounded-full bg-surface-container-lowest border-2 border-primary z-10 flex items-center justify-center">
+<div class="w-1.5 h-1.5 rounded-full bg-primary"></div>
+</div>
+<span class="font-label-md text-label-md text-primary font-bold uppercase tracking-wide">TESTCASE GENERATION</span>
+</div>
+<span class="font-mono text-[12px] text-primary">03</span>
+</div>
+<!-- Sub-nodes (Indented) -->
+<div class="pl-9 space-y-4 pt-1">
+<div class="flex items-center justify-between group cursor-default">
+<div class="flex items-center gap-4">
+<div class="w-4 h-4 rounded-full bg-surface-container-lowest border border-outline z-10 flex items-center justify-center">
+<div class="w-1 h-1 rounded-full bg-outline"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface-variant uppercase">HARNESS / PLAN / FINISHED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">02</span>
+</div>
+<div class="flex items-center justify-between group cursor-default">
+<div class="flex items-center gap-4">
+<div class="w-4 h-4 rounded-full bg-surface-container-lowest border border-outline z-10 flex items-center justify-center">
+<div class="w-1 h-1 rounded-full bg-outline"></div>
+</div>
+<span class="font-label-md text-label-md text-on-surface-variant uppercase">HARNESS / BUILD / FINISHED</span>
+</div>
+<span class="font-mono text-[12px] text-outline">03</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Right Column: Node Inspector -->
+<section class="lg:col-span-3 bg-surface-container-lowest border border-border-subtle rounded-xl shadow-[0_4px_24px_rgba(0,0,0,0.02)] overflow-hidden flex flex-col h-[600px]">
+<div class="p-5 border-b border-border-subtle flex justify-between items-center bg-surface-bright">
+<div>
+<div class="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider mb-1">Node Inspector</div>
+<h2 class="font-headline-lg text-headline-lg text-on-surface">Testcase Generation</h2>
+</div>
+<div class="bg-surface-container-low text-on-surface-variant px-3 py-1 rounded-full font-label-sm text-label-sm border border-border-subtle">
+                        #018
+                    </div>
+</div>
+<div class="flex-1 overflow-y-auto p-5 space-y-6">
+<!-- Event Type -->
+<div>
+<h3 class="font-label-sm text-label-sm text-outline uppercase tracking-wider mb-2">Event Type</h3>
+<div class="inline-block px-3 py-1.5 bg-secondary-fixed text-on-secondary-fixed rounded-md font-mono text-[13px]">
+                            stage.started
+                        </div>
+</div>
+<!-- Source / Time -->
+<div>
+<h3 class="font-label-sm text-label-sm text-outline uppercase tracking-wider mb-2">Source / Time</h3>
+<div class="font-body-md text-body-md text-on-surface">
+                            tc-test-skill · 오후 08:35:26
+                        </div>
+</div>
+<!-- Summary JSON -->
+<div>
+<h3 class="font-label-sm text-label-sm text-outline uppercase tracking-wider mb-2">Summary</h3>
+<div class="bg-surface-container p-4 rounded-lg border border-border-subtle font-mono text-[13px] text-on-surface-variant overflow-x-auto">
+<pre class="m-0">{
+  "stage": "testcase_generation"
+}
+</pre>
+</div>
+</div>
+<!-- Artifacts -->
+<div>
+<h3 class="font-label-sm text-label-sm text-outline uppercase tracking-wider mb-3">Artifacts</h3>
+<div class="space-y-3">
+<a class="flex justify-between items-center p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors group" href="#">
+<div>
+<div class="font-label-md text-label-md text-on-surface font-semibold mb-0.5">requirements.json</div>
+<div class="font-label-sm text-label-sm text-outline font-mono">requirements · 171 B</div>
+</div>
+<span class="material-symbols-outlined text-outline group-hover:text-primary transition-colors text-[20px]">arrow_outward</span>
+</a>
+<a class="flex justify-between items-center p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors group" href="#">
+<div>
+<div class="font-label-md text-label-md text-on-surface font-semibold mb-0.5">design-gaps.json</div>
+<div class="font-label-sm text-label-sm text-outline font-mono">design_gaps · 114 B</div>
+</div>
+<span class="material-symbols-outlined text-outline group-hover:text-primary transition-colors text-[20px]">arrow_outward</span>
+</a>
+<a class="flex justify-between items-center p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors group" href="#">
+<div>
+<div class="font-label-md text-label-md text-on-surface font-semibold mb-0.5">testcases.json</div>
+<div class="font-label-sm text-label-sm text-outline font-mono">testcases · 1003 B</div>
+</div>
+<span class="material-symbols-outlined text-outline group-hover:text-primary transition-colors text-[20px]">arrow_outward</span>
+</a>
+</div>
+</div>
+</div>
+</section>
+</div>
+<!-- Bottom Row: Event Timeline -->
+<section class="bg-surface-container-lowest border border-border-subtle rounded-xl shadow-[0_4px_24px_rgba(0,0,0,0.02)] p-5">
+<div class="flex justify-between items-center mb-4">
+<h3 class="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wider">Event Timeline</h3>
+<span class="font-label-sm text-label-sm text-outline">30 captured events</span>
+</div>
+<div class="flex overflow-x-auto scrollbar-hide gap-3 pb-2">
+<!-- Timeline Item 1 -->
+<div class="flex-none w-48 p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors cursor-pointer">
+<div class="font-mono text-[11px] text-outline mb-1">오후 08:35:14</div>
+<div class="flex items-center gap-1.5 mb-2">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary-container"></div>
+<div class="font-label-md text-label-md text-on-surface truncate">design_gap.detec...</div>
+</div>
+<div class="font-mono text-[11px] text-outline truncate">tc-test-skill</div>
+</div>
+<!-- Timeline Item 2 -->
+<div class="flex-none w-48 p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors cursor-pointer">
+<div class="font-mono text-[11px] text-outline mb-1">오후 08:35:14</div>
+<div class="flex items-center gap-1.5 mb-2">
+<div class="w-1.5 h-1.5 rounded-full bg-secondary-container"></div>
+<div class="font-label-md text-label-md text-on-surface truncate">artifact.created</div>
+</div>
+<div class="font-mono text-[11px] text-outline truncate">tc-test-skill</div>
+</div>
+<!-- Timeline Item 3 -->
+<div class="flex-none w-48 p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors cursor-pointer bg-surface-container-low">
+<div class="font-mono text-[11px] text-outline mb-1">오후 08:35:14</div>
+<div class="flex items-center gap-1.5 mb-2">
+<div class="w-1.5 h-1.5 rounded-full bg-primary"></div>
+<div class="font-label-md text-label-md text-primary font-semibold truncate">harness.build.fi...</div>
+</div>
+<div class="font-mono text-[11px] text-outline truncate">tc-test-skill</div>
+</div>
+<!-- Timeline Item 4 -->
+<div class="flex-none w-48 p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors cursor-pointer">
+<div class="font-mono text-[11px] text-outline mb-1">오후 08:35:26</div>
+<div class="flex items-center gap-1.5 mb-2">
+<div class="w-1.5 h-1.5 rounded-full bg-[#f59e0b]"></div>
+<div class="font-label-md text-label-md text-on-surface truncate">approval.request...</div>
+</div>
+<div class="font-mono text-[11px] text-outline truncate">runtime-manager</div>
+</div>
+<!-- Timeline Item 5 -->
+<div class="flex-none w-48 p-3 rounded-lg border border-border-subtle hover:bg-surface-container transition-colors cursor-pointer">
+<div class="font-mono text-[11px] text-outline mb-1">오후 08:35:26</div>
+<div class="flex items-center gap-1.5 mb-2">
+<div class="w-1.5 h-1.5 rounded-full bg-[#f59e0b]"></div>
+<div class="font-label-md text-label-md text-on-surface truncate">approval.approved</div>
+</div>
+<div class="font-mono text-[11px] text-outline truncate">dashboard</div>
+</div>
+</div>
+</section>
+</main>
+</body></html>

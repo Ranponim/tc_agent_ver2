@@ -1,0 +1,12 @@
+Username	Password	TwoFactorAuth	RememberMe	PrevFailures	ExpectedOutput
+Valid	Valid	Enabled	Checked	0	PROMPT: 2FA code required - persisted session (30 days)
+Invalid	Invalid	Disabled	Unchecked	0	REJECT: Invalid credentials (failures: 1/5)
+Empty	Empty	Disabled	Checked	1	REJECT: Username and password required
+Locked	Invalid	Enabled	Unchecked	1	REJECT: Account locked
+Locked	Invalid	Disabled	Checked	4	REJECT: Account locked
+Empty	Empty	Enabled	Unchecked	4	REJECT: Username and password required
+Invalid	Invalid	Enabled	Checked	4	REJECT: Invalid credentials (failures: 5/5)
+Valid	Invalid	Disabled	Unchecked	5	REJECT: Account locked (after 5 failed attempts)
+Invalid	Invalid	Enabled	Checked	1	REJECT: Invalid credentials (failures: 2/5)
+Empty	Empty	Enabled	Checked	0	REJECT: Username and password required
+Locked	Invalid	Enabled	Checked	0	REJECT: Account locked

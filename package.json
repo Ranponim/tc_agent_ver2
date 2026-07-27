@@ -1,0 +1,36 @@
+{
+  "name": "tc-agent-dashboard-mvp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:api": "tsx src/server.ts",
+    "dev:dashboard": "vite --config dashboard/vite.config.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p dashboard/tsconfig.json",
+    "build:dashboard": "vite build --config dashboard/vite.config.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "dompurify": "^3.4.12",
+    "fastify": "^5.2.1",
+    "marked": "^14.1.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^26.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
