@@ -544,16 +544,13 @@ export class RuntimeManager {
       this.options.artifactStore.listByRun(record.summary.runId)
     ]);
     const warnings: string[] = [];
-    let upstreamFailure: string | undefined;
     for (const event of events) {
       const promotionWarning = artifactPromotionWarning(event);
       if (promotionWarning) appendUnique(warnings, promotionWarning);
-      const failure = upstreamTerminalFailure(event);
-      if (failure) {
-        upstreamFailure = failure;
-        appendUnique(warnings, failure);
-      }
     }
+    const latestOutcome = [...events].reverse().find(isAssistantOutcomeEvent);
+    const upstreamFailure = latestOutcome ? upstreamTerminalFailure(latestOutcome) : undefined;
+    if (upstreamFailure) appendUnique(warnings, upstreamFailure);
     const status: CompletionSummary["status"] = upstreamFailure
       ? artifacts.length > 0 ? "completed_with_warnings" : "failed"
       : warnings.length > 0 ? "completed_with_warnings" : "completed";
@@ -600,7 +597,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function upstreamTerminalFailure(event: RuntimeEvent): string | undefined {
-  if (!isAssistantTerminalEvent(event) || !isRecord(event.payload)) return undefined;
+  if (!isAssistantOutcomeEvent(event) || !isRecord(event.payload)) return undefined;
   const errorMessage = typeof event.payload.errorMessage === "string"
     ? event.payload.errorMessage.trim()
     : "";
@@ -621,16 +618,17 @@ function artifactPromotionWarning(event: RuntimeEvent): string | undefined {
 }
 
 function isFinalAnswerCandidate(event: RuntimeEvent): boolean {
-  if (!isAssistantTerminalEvent(event) || !isRecord(event.payload)) return false;
-  if (event.payload.role !== undefined && event.payload.role !== "assistant") return false;
+  if (!isAssistantOutcomeEvent(event) || !isRecord(event.payload)) return false;
   if (event.payload.stopReason !== undefined && event.payload.stopReason !== "stop") return false;
   if (typeof event.payload.errorMessage === "string" && event.payload.errorMessage.trim()) return false;
   if (event.payload.isError === true) return false;
   return typeof event.payload.text === "string" && event.payload.text.trim().length > 0;
 }
 
-function isAssistantTerminalEvent(event: RuntimeEvent): boolean {
-  return event.type.endsWith(".agent.finished") || event.type.endsWith(".message.finished");
+function isAssistantOutcomeEvent(event: RuntimeEvent): boolean {
+  if (!isRecord(event.payload)) return false;
+  if (event.type.endsWith(".agent.finished")) return true;
+  return event.type.endsWith(".message.finished") && event.payload.role === "assistant";
 }
 
 function appendUnique(values: string[], value: string): void {

@@ -143,6 +143,105 @@ describe("RuntimeManager controls", () => {
     });
   });
 
+  it("preserves failure classification for a final assistant message error", async () => {
+    const runtime: PipelineRuntime = {
+      execute: async context => {
+        await context.emit({
+          nodeId: "agent",
+          type: "pi.message.finished",
+          source: "adapter",
+          visibility: "summary",
+          payload: { role: "assistant", stopReason: "error", errorMessage: "final message failure" }
+        });
+      }
+    };
+    const { manager } = await setup(runtime);
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value?.status === "failed");
+
+    expect(await manager.getRun(run.runId)).toMatchObject({
+      status: "failed",
+      error: "final message failure"
+    });
+  });
+
+  it("ignores errors from non-assistant finished messages", async () => {
+    const runtime: PipelineRuntime = {
+      execute: async context => {
+        await context.emit({
+          nodeId: "history",
+          type: "pi.message.finished",
+          source: "adapter",
+          visibility: "summary",
+          payload: { role: "tool", stopReason: "error", errorMessage: "historical tool failure" }
+        });
+      }
+    };
+    const { manager } = await setup(runtime);
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value !== undefined && value.status !== "running");
+
+    expect(await manager.getRun(run.runId)).toMatchObject({ status: "completed" });
+    expect((await manager.listEvents(run.runId)).find(event => event.type === "run.finished")?.payload)
+      .not.toHaveProperty("warnings");
+  });
+
+  it("uses a clean terminal agent outcome after an intermediate assistant error", async () => {
+    const runtime: PipelineRuntime = {
+      execute: async context => {
+        await context.emit({
+          nodeId: "agent",
+          type: "pi.message.finished",
+          source: "adapter",
+          visibility: "summary",
+          payload: { role: "assistant", stopReason: "error", errorMessage: "retryable failure" }
+        });
+        await context.emit({
+          nodeId: "agent",
+          type: "pi.agent.finished",
+          source: "adapter",
+          visibility: "summary",
+          payload: { stopReason: "stop", text: "Recovered answer" }
+        });
+      }
+    };
+    const { manager } = await setup(runtime);
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value !== undefined && value.status !== "running");
+
+    expect(await manager.getRun(run.runId)).toMatchObject({ status: "completed" });
+    expect((await manager.listEvents(run.runId)).find(event => event.type === "run.finished")?.payload).toMatchObject({
+      status: "completed",
+      finalAnswer: "Recovered answer"
+    });
+    expect((await manager.listEvents(run.runId)).find(event => event.type === "run.finished")?.payload)
+      .not.toHaveProperty("warnings");
+  });
+
+  it("does not present role-less finished-message text as the final answer", async () => {
+    const runtime: PipelineRuntime = {
+      execute: async context => {
+        await context.emit({
+          nodeId: "message",
+          type: "custom.message.finished",
+          source: "adapter",
+          visibility: "summary",
+          payload: { stopReason: "stop", text: "Unattributed message" }
+        });
+      }
+    };
+    const { manager } = await setup(runtime);
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+    await waitFor(manager, run.runId, value => value?.status === "completed");
+
+    const finished = (await manager.listEvents(run.runId)).find(event => event.type === "run.finished");
+    expect(finished?.payload).not.toHaveProperty("finalAnswer");
+    expect(finished?.payload).not.toHaveProperty("finalAnswerSource");
+  });
+
   it("does not present a tool-use message as the final answer", async () => {
     const { manager } = await setup(new ToolUseMessageRuntime());
     const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
