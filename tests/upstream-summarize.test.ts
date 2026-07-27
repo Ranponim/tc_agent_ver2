@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { summarizeAndPromote, summarizeUpstreamPayload } from "../src/upstream/summarize.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
 import { OrderedUpstreamEvents } from "../src/upstream/ordered-events.js";
-import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
+import type { ArtifactStore, EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
 
 describe("summarizeUpstreamPayload", () => {
   it("redacts nested OMP reasoning deltas instead of publishing their content", () => {
@@ -421,6 +421,342 @@ describe("summarizeAndPromote", () => {
     }
   });
 
+  it("does not promote or emit deliverable content from an event marked as an error", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const rejected = "# Failed report\n\n| Step | Result |\n| --- | --- |\n| build | failed |\n"
+        .padEnd(300, "\n- retry failed");
+      const event = {
+        type: "tool_execution_end",
+        isError: true,
+        toolResult: {
+          toolCallId: "call_event_error",
+          content: rejected
+        }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_event_error",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("retry failed");
+      expect(await store.listByRun("run_event_error")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not promote or emit deliverable content from an error result envelope", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const rejected = "# Error details\n\n- credential lookup failed\n- generation aborted\n"
+        .padEnd(300, "\n- no artifact");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: {
+          toolCallId: "call_result_error",
+          isError: true,
+          content: rejected
+        }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_result_error",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("credential lookup failed");
+      expect(await store.listByRun("run_result_error")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects plain Markdown containing think blocks without emitting the raw content", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const rejected = [
+        "<think>private chain of thought sentinel</think>",
+        "# Pairwise report",
+        "",
+        "| Case | Browser |",
+        "| --- | --- |",
+        "| 1 | Chrome |"
+      ].join("\n").padEnd(300, "\n- verified");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_think", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_think",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("Pairwise report");
+      expect(JSON.stringify(out)).not.toContain("private chain of thought sentinel");
+      expect(await store.listByRun("run_think")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects structured reasoning signals without emitting adjacent deliverable content", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const rejected = "# Internal report\n\n- private step one\n- private step two\n"
+        .padEnd(300, "\n- private result");
+      const event = {
+        type: "tool_execution_end",
+        assistantMessageEvent: {
+          type: "reasoning_delta",
+          delta: "hidden reasoning"
+        },
+        toolResult: { toolCallId: "call_reasoning", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_reasoning",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("private step one");
+      expect(await store.listByRun("run_reasoning")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects Markdown containing likely credentials without emitting them", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const credential = "api_key=sk-test-1234567890abcdefghijklmnop";
+      const rejected = `# Deployment notes\n\n- ${credential}\n- rotate after use\n`
+        .padEnd(300, "\n- deployment step");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_credential", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_credential",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain(credential);
+      expect(await store.listByRun("run_credential")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects Markdown containing a standalone API token without emitting it", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const credential = "sk-proj-1234567890abcdefghijklmnopqrstuv";
+      const rejected = `# Deployment notes\n\n- token: ${credential}\n- rotate after use\n`
+        .padEnd(300, "\n- deployment step");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_standalone_token", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_standalone_token",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain(credential);
+      expect(await store.listByRun("run_standalone_token")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects Markdown containing exposed absolute filesystem paths without emitting them", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const exposedPath = "C:\\Users\\operator\\AppData\\Local\\agent\\credentials.json";
+      const rejected = `# Debug report\n\n- Read ${exposedPath}\n- inspect configuration\n`
+        .padEnd(300, "\n- diagnostic step");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_path", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_path",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("credentials.json");
+      expect(await store.listByRun("run_path")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects Markdown containing absolute POSIX paths outside common home roots", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const exposedPath = "/data/private/credentials.json";
+      const rejected = `# Debug report\n\n- Read ${exposedPath}\n- inspect configuration\n`
+        .padEnd(300, "\n- diagnostic step");
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_posix_path", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_posix_path",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain(exposedPath);
+      expect(await store.listByRun("run_posix_path")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["/secrets.env", "path=/data/private/credentials.json"])(
+    "rejects Markdown containing the absolute POSIX path form %s",
+    async exposedPath => {
+      const { dir, store } = await setupStore();
+      try {
+        const rejected = `# Debug report\n\n- Observed ${exposedPath}\n- inspect configuration\n`
+          .padEnd(300, "\n- diagnostic step");
+        const event = {
+          type: "tool_execution_end",
+          toolResult: { toolCallId: `call_path_${exposedPath.length}`, content: rejected }
+        };
+
+        const out = await summarizeAndPromote(event, {
+          runId: `run_path_${exposedPath.length}`,
+          artifactStore: store,
+          toolName: "reporter"
+        });
+
+        expect(out).not.toHaveProperty("artifacts");
+        expect(JSON.stringify(out)).not.toContain(exposedPath);
+        expect(await store.listByRun(`run_path_${exposedPath.length}`)).toEqual([]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each(["reasoning", "thinking"])(
+    "rejects a parsed JSON deliverable carrying a %s signal",
+    async signal => {
+      const { dir, store } = await setupStore();
+      try {
+        const report = "# Private report\n\n- internal step one\n- internal step two\n"
+          .padEnd(300, "\n- internal result");
+        const event = {
+          type: "tool_execution_end",
+          toolResult: {
+            toolCallId: `call_parsed_${signal}`,
+            content: JSON.stringify({ [signal]: "private analysis sentinel", report })
+          }
+        };
+
+        const out = await summarizeAndPromote(event, {
+          runId: `run_parsed_${signal}`,
+          artifactStore: store,
+          toolName: "reporter"
+        });
+
+        expect(out).not.toHaveProperty("artifacts");
+        expect(JSON.stringify(out)).not.toContain("private analysis sentinel");
+        expect(JSON.stringify(out)).not.toContain("Private report");
+        expect(await store.listByRun(`run_parsed_${signal}`)).toEqual([]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("does not treat a long unstructured status message as Markdown or emit it", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const rejected = "Generation is still running and no deliverable is available yet. "
+        .repeat(8)
+        .trim();
+      const event = {
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_status", content: rejected }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_long_status",
+        artifactStore: store,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(JSON.stringify(out)).not.toContain("Generation is still running");
+      expect(await store.listByRun("run_long_status")).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not include internal promotion keys or raw content in warnings", async () => {
+    let promotionKey = "";
+    const rejected = "# Report\n\n- safe row one\n- safe row two\n"
+      .padEnd(300, "\n- safe row");
+    const failingStore: ArtifactStore = {
+      initialize: async () => undefined,
+      put: async () => {
+        throw new Error("ordinary put must not be used");
+      },
+      putIfAbsent: async (_runId, key, _name, content) => {
+        promotionKey = key;
+        throw new Error(`store failure for identity=${key}; content=${String(content)}`);
+      },
+      get: async () => undefined,
+      read: async () => undefined,
+      listByRun: async () => []
+    };
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const out = await summarizeAndPromote({
+        type: "tool_execution_end",
+        toolResult: { toolCallId: "call_warning", content: rejected }
+      }, {
+        runId: "run_warning",
+        artifactStore: failingStore,
+        toolName: "reporter"
+      });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(promotionKey).not.toBe("");
+      const emittedWarning = warning.mock.calls.flat().map(String).join(" ");
+      expect(emittedWarning).not.toContain(promotionKey);
+      expect(emittedWarning).not.toContain("safe row one");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   it("uses the normalized tool name when promoting an upstream result", async () => {
     const { dir, store } = await setupStore();
     try {
@@ -510,11 +846,13 @@ describe("summarizeAndPromote", () => {
   });
 
   it("returns the base summary unchanged when no artifactStore is provided", async () => {
+    const matrix = "# Matrix\n\n| A | B |\n| --- | --- |\n| a1 | b1 |\n"
+      .padEnd(500, "\n- verified row");
     const event = {
       type: "tool_execution_end",
       toolResult: {
         toolCallId: "c5",
-        content: [{ type: "text", text: JSON.stringify({ matrix: "x".repeat(500) }) }]
+        content: [{ type: "text", text: JSON.stringify({ matrix }) }]
       }
     };
     const out = await summarizeAndPromote(event, { runId: "run_test" });

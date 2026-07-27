@@ -150,6 +150,14 @@ export interface EventStore {
 export interface ArtifactStore {
   initialize(): Promise<void>;
   put(runId: string, name: string, content: string | Uint8Array, contentType: string, kind: string): Promise<ArtifactMetadata>;
+  putIfAbsent(
+    runId: string,
+    key: string,
+    name: string,
+    content: string | Uint8Array,
+    contentType: string,
+    kind: string
+  ): Promise<ArtifactMetadata>;
   get(artifactId: string): Promise<ArtifactMetadata | undefined>;
   read(artifactId: string): Promise<Uint8Array | undefined>;
   listByRun(runId: string): Promise<ArtifactMetadata[]>;
