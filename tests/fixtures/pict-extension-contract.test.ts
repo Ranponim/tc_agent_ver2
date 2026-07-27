@@ -1,0 +1,77 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("typebox", () => ({
+  Type: {
+    Array: (schema: unknown, options?: unknown) => ({ schema, options }),
+    Number: (options?: unknown) => ({ options }),
+    Object: (properties: unknown, options?: unknown) => ({ properties, options }),
+    Optional: (schema: unknown) => ({ schema }),
+    String: (options?: unknown) => ({ options })
+  }
+}));
+
+interface RegisteredTool {
+  execute(toolCallId: string, params: Record<string, unknown>): Promise<unknown>;
+}
+
+async function loadPairwiseTool(): Promise<RegisteredTool> {
+  let registeredTool: RegisteredTool | undefined;
+  const extension = (await import("/@fs/C:/Users/aruca/.pi/agent/extensions/pict-test-designer.ts")).default;
+
+  extension({
+    registerTool(tool: RegisteredTool) {
+      registeredTool = tool;
+    }
+  });
+
+  if (!registeredTool) throw new Error("pict extension did not register its pairwise tool");
+  return registeredTool;
+}
+
+describe("pict extension tool-result contract", () => {
+  it("returns iterable text content alongside pairwise details", async () => {
+    const tool = await loadPairwiseTool();
+    const result = await tool.execute("pairwise-contract", {
+      parameters: [
+        { name: "A", values: ["a1", "a2"] },
+        { name: "B", values: ["b1", "b2"] }
+      ]
+    }) as {
+      content?: Array<{ type: string; text: string }>;
+      details?: {
+        ok: boolean;
+        totalPairs: number;
+        caseCount: number;
+        matrix: string;
+      };
+    };
+
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("pairwise") })
+    ]);
+    expect(result.details).toMatchObject({
+      ok: true,
+      totalPairs: 4,
+      caseCount: expect.any(Number)
+    });
+    expect(result.details?.matrix).toContain("A | B");
+  });
+
+  it("returns text content for validation errors", async () => {
+    const tool = await loadPairwiseTool();
+    const result = await tool.execute("pairwise-validation", {
+      parameters: [{ name: "A", values: ["a1"] }]
+    }) as {
+      content?: Array<{ type: string; text: string }>;
+      details?: { ok: boolean; error: string };
+    };
+
+    expect(result.content).toEqual([
+      expect.objectContaining({ type: "text", text: expect.stringContaining("at least two parameters") })
+    ]);
+    expect(result.details).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("at least two parameters")
+    });
+  });
+});
