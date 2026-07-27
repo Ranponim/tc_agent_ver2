@@ -344,9 +344,7 @@ async function promoteDeliverables(
 ): Promise<ArtifactMetadata[]> {
   const artifactStore = options.artifactStore;
   if (!artifactStore) return [];
-  const toolResult = event.toolResult;
-  if (!isPlainObject(toolResult)) return [];
-  const source = resolveDeliverableSource(toolResult);
+  const source = resolveDeliverableSource(event);
   if (!source) return [];
   const toolName = sanitizeName(
     options.toolName ?? (typeof summary.toolName === "string" ? summary.toolName : "skill")
@@ -372,9 +370,15 @@ async function promoteDeliverables(
   return artifacts;
 }
 
-function resolveDeliverableSource(toolResult: Record<string, unknown>): Record<string, unknown> | undefined {
-  const contentText = extractRawContent(toolResult.content);
-  if (contentText) {
+function resolveDeliverableSource(event: Record<string, unknown>): Record<string, unknown> | undefined {
+  const results = [event.toolResult, event.result].filter(isPlainObject);
+  for (const result of results) {
+    if (hasDeliverableField(result)) return result;
+    if (isPlainObject(result.details) && hasDeliverableField(result.details)) return result.details;
+  }
+  for (const result of results) {
+    const contentText = extractRawContent(result.content);
+    if (!contentText) continue;
     try {
       const parsed = JSON.parse(contentText);
       if (isPlainObject(parsed) && hasDeliverableField(parsed)) return parsed;
@@ -382,7 +386,6 @@ function resolveDeliverableSource(toolResult: Record<string, unknown>): Record<s
       /* not JSON */
     }
   }
-  if (hasDeliverableField(toolResult)) return toolResult;
   return undefined;
 }
 

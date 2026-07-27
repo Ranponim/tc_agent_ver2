@@ -15,9 +15,15 @@ export class OrderedUpstreamEvents {
   public enqueue(event: UpstreamEvent, normalized: NormalizedEvent | undefined, after?: () => Promise<void>): Promise<void> {
     this.pending = this.pending.then(async () => {
       if (normalized) {
+        const normalizedPayload = normalized.payload;
+        const toolName = normalizedPayload && typeof normalizedPayload === "object" && !Array.isArray(normalizedPayload)
+          && typeof (normalizedPayload as Record<string, unknown>).toolName === "string"
+          ? (normalizedPayload as Record<string, unknown>).toolName as string
+          : undefined;
         const payload = await summarizeAndPromote(event as Record<string, unknown>, {
           runId: this.context.runId,
-          artifactStore: this.context.artifactStore
+          artifactStore: this.context.artifactStore,
+          toolName
         });
         await this.context.emit({ ...normalized, payload, source: this.source, visibility: "summary" });
         const artifacts = Array.isArray(payload.artifacts) ? payload.artifacts : [];

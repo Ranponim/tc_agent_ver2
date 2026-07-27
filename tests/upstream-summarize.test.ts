@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { summarizeAndPromote, summarizeUpstreamPayload } from "../src/upstream/summarize.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
+import { OrderedUpstreamEvents } from "../src/upstream/ordered-events.js";
+import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
 
 describe("summarizeUpstreamPayload", () => {
   it("redacts nested OMP reasoning deltas instead of publishing their content", () => {
@@ -289,6 +291,70 @@ describe("summarizeAndPromote", () => {
       expect(listed).toHaveLength(1);
       const content = await store.read(listed[0].artifactId);
       expect(Buffer.from(content!).toString("utf8")).toBe(matrix);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("promotes deliverables from the pi result details envelope", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const matrix = "# | A | B\n--- | --- | ---\n1 | a1 | b1\n".padEnd(400, "row\n");
+      const event = {
+        type: "tool_execution_end",
+        toolName: "design_pairwise_tests",
+        result: {
+          content: [{ type: "text", text: "Generated 4 cases" }],
+          details: { ok: true, matrix },
+          isError: false
+        }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_pi",
+        artifactStore: store,
+        toolName: "design_pairwise_tests"
+      });
+
+      expect(out.artifacts).toHaveLength(1);
+      expect((out.artifacts as Array<{ name: string }>)[0].name).toContain("design_pairwise_tests-matrix");
+      expect(await store.listByRun("run_pi")).toHaveLength(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the normalized tool name when promoting an upstream result", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const emitted: EventInput[] = [];
+      const context: RuntimeContext = {
+        runId: "run_ordered",
+        inputPath: "/tmp/input",
+        signal: new AbortController().signal,
+        artifactStore: store,
+        emit: async input => {
+          emitted.push(input);
+          return {
+            schemaVersion: 1,
+            eventId: `event_${emitted.length}`,
+            runId: "run_ordered",
+            sequence: emitted.length,
+            occurredAt: new Date().toISOString(),
+            ...input
+          } as RuntimeEvent;
+        },
+        requestApproval: async () => ({ kind: "approved" })
+      };
+      const matrix = "# | A | B\n--- | --- | ---\n1 | a1 | b1\n".padEnd(400, "row\n");
+      const ordered = new OrderedUpstreamEvents(context, "test-adapter");
+
+      await ordered.enqueue(
+        { type: "tool_execution_end", toolResult: { content: [{ type: "text", text: JSON.stringify({ matrix }) }] } },
+        { nodeId: "node_1", type: "tool.finished", payload: { toolName: "normalized tool" } }
+      );
+
+      expect((await store.listByRun("run_ordered"))[0].name).toContain("normalized_tool-matrix");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
