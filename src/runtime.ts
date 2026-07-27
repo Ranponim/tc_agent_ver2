@@ -14,7 +14,8 @@ import {
   type RunMode,
   type RunStatus,
   type RunSummary,
-  type ArtifactStore
+  type ArtifactStore,
+  type RuntimeEvent
 } from "./contracts.js";
 import { TestPipelineRuntime } from "./test-runtime.js";
 
@@ -73,6 +74,13 @@ interface RunRecord {
   executor: PipelineRuntime;
   processedCommands: Map<string, RunSummary>;
   commandChain: Promise<void>;
+}
+
+interface CompletionSummary extends Record<string, unknown> {
+  status: "completed" | "completed_with_warnings" | "failed";
+  artifactCount: number;
+  warnings?: string[];
+  message?: string;
 }
 
 export interface RuntimeManagerOptions {
@@ -329,13 +337,14 @@ export class RuntimeManager {
         const summary = await this.buildCompletionSummary(record);
         await this.append(record, {
           nodeId: record.summary.currentNodeId ?? record.summary.runId,
-          type: "run.finished",
+          type: summary.status === "failed" ? "run.failed" : "run.finished",
           source: "runtime-manager",
           payload: summary,
-          visibility: "summary"
+          visibility: summary.status === "failed" ? "redacted" : "summary"
         });
-        record.summary.status = "completed";
+        record.summary.status = summary.status;
         record.summary.finishedAt = finishedAt;
+        if (summary.status === "failed") record.summary.error = summary.message;
       }
     } catch (error) {
       if (record.control.abortController.signal.aborted || error instanceof RunCancelledError) {
@@ -458,7 +467,11 @@ export class RuntimeManager {
   }
 
   private isTerminal(status: RunStatus): boolean {
-    return status === "completed" || status === "failed" || status === "rejected" || status === "cancelled";
+    return status === "completed"
+      || status === "completed_with_warnings"
+      || status === "failed"
+      || status === "rejected"
+      || status === "cancelled";
   }
 
   private async recoverRun(runId: string): Promise<void> {
@@ -475,7 +488,9 @@ export class RuntimeManager {
       || event.type === "run.cancelled"
     );
     const status: RunStatus = terminal?.type === "run.finished"
-      ? "completed"
+      ? isRecord(terminal.payload) && terminal.payload.status === "completed_with_warnings"
+        ? "completed_with_warnings"
+        : "completed"
       : terminal?.type === "run.rejected"
         ? "rejected"
         : terminal?.type === "run.cancelled"
@@ -523,27 +538,37 @@ export class RuntimeManager {
     }
   }
 
-  private async buildCompletionSummary(record: RunRecord): Promise<Record<string, unknown>> {
-    const summary: Record<string, unknown> = { status: "completed" };
-    const events = await this.options.eventStore.list(record.summary.runId);
+  private async buildCompletionSummary(record: RunRecord): Promise<CompletionSummary> {
+    const [events, artifacts] = await Promise.all([
+      this.options.eventStore.list(record.summary.runId),
+      this.options.artifactStore.listByRun(record.summary.runId)
+    ]);
+    const warnings: string[] = [];
+    let upstreamFailure: string | undefined;
+    for (const event of events) {
+      const promotionWarning = artifactPromotionWarning(event);
+      if (promotionWarning) appendUnique(warnings, promotionWarning);
+      const failure = upstreamTerminalFailure(event);
+      if (failure) {
+        upstreamFailure = failure;
+        appendUnique(warnings, failure);
+      }
+    }
+    const status: CompletionSummary["status"] = upstreamFailure
+      ? artifacts.length > 0 ? "completed_with_warnings" : "failed"
+      : warnings.length > 0 ? "completed_with_warnings" : "completed";
+    const summary: CompletionSummary = {
+      status,
+      artifactCount: artifacts.length,
+      ...(warnings.length > 0 ? { warnings } : {}),
+      ...(status === "failed" ? { message: upstreamFailure } : {})
+    };
     let bestAnswer = "";
     let bestSource: { sequence: number; type: string } | null = null;
-    const preferred = [...events].reverse().find(event => {
-      if (!event.type.endsWith(".agent.finished") && !event.type.endsWith(".message.finished")) return false;
-      return isRecord(event.payload) && typeof event.payload.text === "string" && event.payload.text.trim().length > 0;
-    });
+    const preferred = [...events].reverse().find(isFinalAnswerCandidate);
     if (preferred && isRecord(preferred.payload) && typeof preferred.payload.text === "string") {
       bestAnswer = preferred.payload.text.trim();
       bestSource = { sequence: preferred.sequence, type: preferred.type };
-    }
-    for (const event of bestAnswer ? [] : events) {
-      const payload = event.payload;
-      if (!isRecord(payload)) continue;
-      const text = typeof payload.text === "string" ? payload.text.trim() : "";
-      if (text.length > bestAnswer.length) {
-        bestAnswer = text;
-        bestSource = { sequence: event.sequence, type: event.type };
-      }
     }
     if (bestAnswer) {
       summary.finalAnswer = bestAnswer;
@@ -572,4 +597,42 @@ export class RuntimeManager {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function upstreamTerminalFailure(event: RuntimeEvent): string | undefined {
+  if (!isAssistantTerminalEvent(event) || !isRecord(event.payload)) return undefined;
+  const errorMessage = typeof event.payload.errorMessage === "string"
+    ? event.payload.errorMessage.trim()
+    : "";
+  if (errorMessage) return errorMessage;
+  return event.payload.stopReason === "error" ? "Upstream runtime stopped with an error." : undefined;
+}
+
+function artifactPromotionWarning(event: RuntimeEvent): string | undefined {
+  if (event.type !== "artifact.promotion_failed" || !isRecord(event.payload)) return undefined;
+  if (isRecord(event.payload.error) && typeof event.payload.error.message === "string") {
+    const message = event.payload.error.message.trim();
+    if (message) return message;
+  }
+  if (typeof event.payload.message === "string" && event.payload.message.trim()) {
+    return event.payload.message.trim();
+  }
+  return "An artifact could not be promoted.";
+}
+
+function isFinalAnswerCandidate(event: RuntimeEvent): boolean {
+  if (!isAssistantTerminalEvent(event) || !isRecord(event.payload)) return false;
+  if (event.payload.role !== undefined && event.payload.role !== "assistant") return false;
+  if (event.payload.stopReason !== undefined && event.payload.stopReason !== "stop") return false;
+  if (typeof event.payload.errorMessage === "string" && event.payload.errorMessage.trim()) return false;
+  if (event.payload.isError === true) return false;
+  return typeof event.payload.text === "string" && event.payload.text.trim().length > 0;
+}
+
+function isAssistantTerminalEvent(event: RuntimeEvent): boolean {
+  return event.type.endsWith(".agent.finished") || event.type.endsWith(".message.finished");
+}
+
+function appendUnique(values: string[], value: string): void {
+  if (!values.includes(value)) values.push(value);
 }

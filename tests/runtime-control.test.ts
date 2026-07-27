@@ -57,7 +57,129 @@ class GateRuntime implements PipelineRuntime {
   }
 }
 
+class ArtifactThenUpstreamErrorRuntime implements PipelineRuntime {
+  public async execute(context: RuntimeContext): Promise<void> {
+    const artifact = await context.artifactStore!.put(
+      context.runId,
+      "partial.md",
+      "# Partial result",
+      "text/markdown",
+      "result"
+    );
+    await context.emit({
+      nodeId: "agent",
+      type: "artifact.created",
+      source: "adapter",
+      visibility: "summary",
+      payload: artifact
+    });
+    await context.emit({
+      nodeId: "agent",
+      type: "pi.agent.finished",
+      source: "adapter",
+      visibility: "summary",
+      payload: { stopReason: "error", errorMessage: "boom" }
+    });
+  }
+}
+
+class UpstreamErrorRuntime implements PipelineRuntime {
+  public async execute(context: RuntimeContext): Promise<void> {
+    await context.emit({
+      nodeId: "agent",
+      type: "omp.agent.finished",
+      source: "adapter",
+      visibility: "summary",
+      payload: { stopReason: "error", errorMessage: "boom" }
+    });
+  }
+}
+
+class ToolUseMessageRuntime implements PipelineRuntime {
+  public async execute(context: RuntimeContext): Promise<void> {
+    await context.emit({
+      nodeId: "agent",
+      type: "pi.message.finished",
+      source: "adapter",
+      visibility: "summary",
+      payload: { role: "assistant", stopReason: "toolUse", text: "I will create it" }
+    });
+  }
+}
+
 describe("RuntimeManager controls", () => {
+  it("classifies an upstream error after artifact creation as completed with warnings", async () => {
+    const { manager } = await setup(new ArtifactThenUpstreamErrorRuntime());
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value?.status === "completed_with_warnings");
+
+    expect(await manager.getRun(run.runId)).toMatchObject({
+      status: "completed_with_warnings",
+      artifacts: [expect.objectContaining({ name: "partial.md" })]
+    });
+    const events = await manager.listEvents(run.runId);
+    expect(events.some(event => event.type === "run.failed")).toBe(false);
+    expect(events.find(event => event.type === "run.finished")?.payload).toMatchObject({
+      status: "completed_with_warnings",
+      warnings: ["boom"],
+      artifactCount: 1
+    });
+  });
+
+  it("fails an upstream error that produced no artifacts", async () => {
+    const { manager } = await setup(new UpstreamErrorRuntime());
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value?.status === "failed");
+
+    expect(await manager.getRun(run.runId)).toMatchObject({ status: "failed", error: "boom" });
+    const events = await manager.listEvents(run.runId);
+    expect(events.some(event => event.type === "run.finished")).toBe(false);
+    expect(events.find(event => event.type === "run.failed")?.payload).toMatchObject({
+      message: "boom",
+      warnings: ["boom"],
+      artifactCount: 0
+    });
+  });
+
+  it("does not present a tool-use message as the final answer", async () => {
+    const { manager } = await setup(new ToolUseMessageRuntime());
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+    await waitFor(manager, run.runId, value => value?.status === "completed");
+
+    const finished = (await manager.listEvents(run.runId)).find(event => event.type === "run.finished");
+    expect(finished?.payload).not.toHaveProperty("finalAnswer");
+    expect(finished?.payload).not.toHaveProperty("finalAnswerSource");
+  });
+
+  it("reports artifact promotion failures as warning completions", async () => {
+    const runtime: PipelineRuntime = {
+      execute: async context => {
+        await context.emit({
+          nodeId: "tool",
+          type: "artifact.promotion_failed",
+          source: "adapter",
+          visibility: "summary",
+          payload: {
+            path: "missing.md",
+            error: { code: "file_unavailable", message: "The output file could not be promoted." }
+          }
+        });
+      }
+    };
+    const { manager } = await setup(runtime);
+    const run = await manager.createRun({ mode: "test", inputPath: "design.md" });
+
+    await waitFor(manager, run.runId, value => value?.status === "completed_with_warnings");
+
+    expect((await manager.listEvents(run.runId)).find(event => event.type === "run.finished")?.payload).toMatchObject({
+      status: "completed_with_warnings",
+      warnings: ["The output file could not be promoted."],
+      artifactCount: 0
+    });
+  });
+
   it("uses the terminal agent answer instead of a longer streaming draft", async () => {
     const runtime: PipelineRuntime = {
       execute: async context => {

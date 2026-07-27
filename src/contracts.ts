@@ -8,6 +8,7 @@ export const runStatusSchema = z.enum([
   "running",
   "waiting_approval",
   "completed",
+  "completed_with_warnings",
   "failed",
   "rejected",
   "cancelled"

@@ -186,4 +186,38 @@ describe("PiRpcAdapter", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("does not select an assistant tool-use message as the run final answer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-tool-use-answer-"));
+    try {
+      const transport = new InMemoryTransport();
+      const eventStore = new JsonlEventStore(join(dir, "events"));
+      const manager = new RuntimeManager({
+        eventStore,
+        artifactStore: new LocalArtifactStore(join(dir, "artifacts")),
+        inputRoot: dir,
+        executors: {
+          "pi-rpc": new PiRpcAdapter({ command: "noop", args: [], transport })
+        }
+      });
+      await manager.initialize();
+      const run = await manager.createRun({ mode: "pi-rpc" });
+      transport.emit({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          stopReason: "toolUse",
+          content: [{ type: "text", text: "I will create it" }]
+        }
+      });
+      transport.emit({ type: "agent_settled" });
+      await waitUntil(async () => (await manager.getRun(run.runId))?.status === "completed");
+
+      const finished = (await eventStore.list(run.runId)).find(event => event.type === "run.finished");
+      expect(finished?.payload).not.toHaveProperty("finalAnswer");
+      expect(finished?.payload).not.toHaveProperty("finalAnswerSource");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

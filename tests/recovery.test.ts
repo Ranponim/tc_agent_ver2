@@ -41,6 +41,42 @@ async function restart(root: string) {
 }
 
 describe("RuntimeManager recovery", () => {
+  it("preserves completed-with-warnings status across restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "runtime-recovery-warnings-"));
+    await seed(root, false);
+    const events = new JsonlEventStore(join(root, "events"));
+    await events.initialize();
+    await events.append("run_saved", {
+      nodeId: "run_saved",
+      type: "run.finished",
+      source: "runtime-manager",
+      visibility: "summary",
+      payload: {
+        status: "completed_with_warnings",
+        warnings: ["upstream response ended with an error"],
+        artifactCount: 1
+      }
+    });
+
+    const manager = await restart(root);
+
+    expect(await manager.getRun("run_saved")).toMatchObject({
+      runId: "run_saved",
+      status: "completed_with_warnings"
+    });
+    await expect(manager.command({
+      commandId: "warnings-control",
+      runId: "run_saved",
+      type: "run.cancel",
+      actor: { id: "operator", role: "reviewer" },
+      expectedSequence: 2
+    })).rejects.toBeInstanceOf(ConflictError);
+    expect((await manager.listEvents("run_saved")).map(event => event.type)).toEqual([
+      "run.started",
+      "run.finished"
+    ]);
+  });
+
   it("reconstructs completed runs and keeps historical artifacts readable", async () => {
     const root = await mkdtemp(join(tmpdir(), "runtime-recovery-complete-"));
     await seed(root, true);
