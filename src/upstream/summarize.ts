@@ -332,6 +332,8 @@ export async function summarizeAndPromote(
   options: SummarizeAndPromoteOptions
 ): Promise<Record<string, unknown>> {
   const out = summarizeUpstreamPayload(event);
+  const toolName = options.toolName ?? (typeof out.toolName === "string" ? out.toolName : undefined);
+  if (toolName && ["read", "todo", "glob"].includes(toolName.toLowerCase())) return out;
   const source = resolveDeliverableSource(event);
   if (!source) return out;
   if (isRejectedDeliverable(event, source)) {

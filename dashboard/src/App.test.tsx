@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import type { RuntimeEvent } from "./types";
 
 const api = vi.hoisted(() => ({
   listRuns: vi.fn(),
@@ -200,5 +201,55 @@ describe("Runtime Observatory", () => {
     expect(screen.getByText("1 generated artifact")).toBeVisible();
     expect(screen.getByTestId("run-artifact-count")).toHaveTextContent("1 artifact");
     expect(screen.getByTestId("run-artifact-link")).toHaveAttribute("href", "/artifacts/artifact_report");
+  });
+
+  it("shows the final result first and keeps the raw execution trace collapsed", async () => {
+    const completedRun = {
+      runId: "run_compact",
+      mode: "omp-rpc",
+      status: "completed",
+      inputPath: "sample-design.md",
+      startedAt: "2026-07-28T00:00:00.000Z",
+      finishedAt: "2026-07-28T00:01:00.000Z",
+      currentNodeId: "run_compact"
+    };
+    const noisyEvents: RuntimeEvent[] = Array.from({ length: 922 }, (_, index) => ({
+      schemaVersion: 1,
+      eventId: `evt_${index + 1}`,
+      runId: "run_compact",
+      sequence: index + 1,
+      nodeId: "omp_stream",
+      type: "omp.message.updated",
+      source: "omp-rpc-adapter",
+      payload: { delta: `chunk-${index + 1}` },
+      visibility: "summary",
+      occurredAt: "2026-07-28T00:00:30.000Z"
+    }));
+    noisyEvents.push({
+      schemaVersion: 1,
+      eventId: "evt_finished",
+      runId: "run_compact",
+      sequence: 923,
+      nodeId: "run_compact",
+      type: "run.finished",
+      source: "runtime-manager",
+      payload: { status: "completed", finalAnswer: "최종 자동차 브랜드 콘셉트입니다.", artifactCount: 0 },
+      visibility: "summary",
+      occurredAt: "2026-07-28T00:01:00.000Z"
+    });
+    api.listRuns.mockResolvedValue([completedRun]);
+    api.getRun.mockResolvedValue(completedRun);
+    api.getEvents.mockResolvedValue(noisyEvents);
+
+    render(<App />);
+
+    expect(await screen.findByText("최종 자동차 브랜드 콘셉트입니다.")).toBeVisible();
+    expect(screen.queryByText("Execution Graph")).not.toBeInTheDocument();
+    expect(screen.queryByText("Event Timeline")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show execution details (923 events)" })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show execution details (923 events)" }));
+    expect(await screen.findByText("Execution Graph")).toBeVisible();
+    expect(screen.getByText("Event Timeline")).toBeVisible();
   });
 });

@@ -87,6 +87,120 @@ describe("OmpRpcAdapter", () => {
     expect(types).toContain("omp.agent.finished");
   });
 
+  it("promotes skill reads into structured lifecycle events", async () => {
+    const transport = new InMemoryTransport();
+    const adapter = new OmpRpcAdapter({ command: "noop", args: [], transport, nodeIdPrefix: "run_skill_omp" });
+    const emitted: EventInput[] = [];
+    const ctx: RuntimeContext = {
+      runId: "run_skill",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => {
+        emitted.push(input);
+        return {
+          schemaVersion: 1,
+          eventId: `e_${emitted.length}`,
+          runId: "run_skill",
+          sequence: emitted.length,
+          occurredAt: new Date().toISOString(),
+          ...input
+        } as RuntimeEvent;
+      },
+      requestApproval: async () => ({ kind: "approved" })
+    };
+
+    const execution = adapter.execute(ctx);
+    await new Promise(resolve => setImmediate(resolve));
+    transport.emit({
+      type: "tool_execution_start",
+      toolCallId: "skill-read-1",
+      toolName: "read",
+      args: { path: "skill://brainstorming" }
+    });
+    transport.emit({
+      type: "tool_execution_end",
+      toolCallId: "skill-read-1",
+      toolName: "read",
+      result: { content: [{ type: "text", text: "# Brainstorming\n".padEnd(400, "guidance\n") }] },
+      isError: false
+    });
+    transport.emit({ type: "agent_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
+    await execution;
+
+    expect(emitted.filter(event => event.type.startsWith("omp.skill."))).toEqual([
+      expect.objectContaining({
+        type: "omp.skill.started",
+        payload: expect.objectContaining({ name: "brainstorming", uri: "skill://brainstorming", toolCallId: "skill-read-1" })
+      }),
+      expect.objectContaining({
+        type: "omp.skill.finished",
+        payload: expect.objectContaining({ name: "brainstorming", uri: "skill://brainstorming", toolCallId: "skill-read-1", isError: false })
+      })
+    ]);
+  });
+
+  it("normalizes native OMP skill-prompt messages without persisting instruction content", () => {
+    const normalized = normalizeOmpEvent({
+      type: "message_start",
+      message: {
+        role: "custom",
+        customType: "skill-prompt",
+        details: {
+          name: "brainstorming",
+          path: "C:\\skills\\brainstorming\\SKILL.md",
+          args: "cars",
+          lineCount: 120
+        },
+        content: [{ type: "text", text: "PRIVATE FULL SKILL INSTRUCTIONS" }]
+      }
+    }, "run_native_omp");
+
+    expect(normalized).toEqual({
+      nodeId: "run_native_omp_skill_brainstorming",
+      type: "omp.skill.started",
+      payload: {
+        name: "brainstorming",
+        path: "C:\\skills\\brainstorming\\SKILL.md",
+        args: "cars",
+        lineCount: 120,
+        provenance: "native"
+      }
+    });
+    expect(JSON.stringify(normalized)).not.toContain("PRIVATE FULL SKILL INSTRUCTIONS");
+  });
+
+  it("emits native skill lifecycle events with the safe normalized payload", async () => {
+    const transport = new InMemoryTransport();
+    const adapter = new OmpRpcAdapter({ transport, nodeIdPrefix: "run_native_omp" });
+    const emitted: EventInput[] = [];
+    const execution = adapter.execute({
+      runId: "run_native",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => {
+        emitted.push(input);
+        return { ...input, schemaVersion: 1, eventId: `e_${emitted.length}`, runId: "run_native", sequence: emitted.length, occurredAt: new Date().toISOString() } as RuntimeEvent;
+      },
+      requestApproval: async () => ({ kind: "approved" })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    transport.emit({
+      type: "message_start",
+      message: {
+        role: "custom",
+        customType: "skill-prompt",
+        details: { name: "brainstorming", lineCount: 120 },
+        content: [{ type: "text", text: "PRIVATE FULL SKILL INSTRUCTIONS" }]
+      }
+    });
+    transport.emit({ type: "agent_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
+    await execution;
+
+    const skillEvent = emitted.find(event => event.type === "omp.skill.started");
+    expect(skillEvent?.payload).toEqual({ name: "brainstorming", lineCount: 120, provenance: "native" });
+    expect(JSON.stringify(skillEvent)).not.toContain("PRIVATE FULL SKILL INSTRUCTIONS");
+  });
+
   it("integrates with RuntimeManager.createRun and survives a fake transcript", async () => {
     const { dir, manager } = await setupManager();
     try {

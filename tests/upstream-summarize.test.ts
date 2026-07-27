@@ -859,4 +859,25 @@ describe("summarizeAndPromote", () => {
     expect(out).not.toHaveProperty("artifacts");
     expect(out.resultText).toContain("matrix");
   });
+
+  it.each(["read", "todo", "glob"])("does not promote long markdown emitted by the %s tool", async toolName => {
+    const { dir, store } = await setupStore();
+    try {
+      const markdown = `# Internal ${toolName} state\n\n${"- diagnostic detail\n".repeat(30)}`;
+      const out = await summarizeAndPromote({
+        type: "tool_execution_end",
+        toolCallId: `${toolName}-1`,
+        toolName,
+        result: {
+          content: [{ type: "text", text: markdown }],
+          isError: false
+        }
+      }, { runId: "run_internal", artifactStore: store, toolName });
+
+      expect(out).not.toHaveProperty("artifacts");
+      expect(await store.listByRun("run_internal")).toHaveLength(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

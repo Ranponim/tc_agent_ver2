@@ -126,6 +126,7 @@ export default function App() {
   const [pickerPrompt, setPickerPrompt] = useState("");
   const [oracleAdvice, setOracleAdvice] = useState<OracleAdvice>();
   const [oracleQuestion, setOracleQuestion] = useState<OracleQuestion>("review");
+  const [showExecutionDetails, setShowExecutionDetails] = useState(false);
 
   const selectedRun = runs.find(run => run.runId === selectedRunId);
   useEffect(() => {
@@ -191,6 +192,7 @@ export default function App() {
     setOracleAdvice(undefined);
     setSelectedEventId(undefined);
     setSelectedNodeId(undefined);
+    setShowExecutionDetails(false);
     hasManualSelection.current = false;
     void Promise.all([getRun(selectedRunId), getEvents(selectedRunId), getArtifacts(selectedRunId)])
       .then(([run, initialEvents, initialArtifacts]) => {
@@ -369,19 +371,20 @@ export default function App() {
         </div>
       ) : null}
 
-      <section className="workspace">
+      <section className={`workspace ${showExecutionDetails ? "" : "summary-mode"}`}>
         <aside className="panel run-panel">
           <div className="panel-heading"><div><p className="eyebrow">Executions</p><h2>Active runs</h2></div><span className="count-badge">{runs.length.toString().padStart(2, "0")}</span></div>
           {loading ? <div className="empty-state">Loading runtime index…</div> : runs.length === 0 ? <div className="empty-state"><span className="empty-icon">◇</span><p>No runs yet.</p><small>Start a run to materialize the execution graph.</small></div> : <div className="run-list">{runs.map(run => <button className={`run-card ${run.runId === selectedRunId ? "is-selected" : ""}`} key={run.runId} onClick={() => setSelectedRunId(run.runId)}><span className={`status-dot status-${run.status}`} /><span className="run-card-main"><strong>{run.runId}</strong><small>{run.mode.toUpperCase()} · {formatTime(run.startedAt)}</small></span><span className={`status-label status-text-${run.status}`}>{statusLabel(run.status)}</span></button>)}</div>}
         </aside>
 
-        <section className="panel graph-panel">
+        {showExecutionDetails ? <section className="panel graph-panel">
           <div className="panel-heading"><div><p className="eyebrow">Execution Graph</p><h2>{selectedRun ? selectedRun.runId : "Select a run"}</h2></div>{selectedRun ? <span className={`state-chip state-${selectedRun.status}`}>{statusLabel(selectedRun.status)}</span> : null}</div>
           {selectedRun ? <div className="graph-content"><div className="graph-meta"><span><b>INPUT</b> {selectedRun.inputPath}</span><span><b>MODE</b> {selectedRun.mode}</span><span><b>SEQ</b> {(events.at(-1)?.sequence ?? 0).toString().padStart(3, "0")}</span>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <span className="graph-artifact-pill" data-testid="run-artifact-count">↓ {selectedRun.artifacts.length} artifact{selectedRun.artifacts.length === 1 ? "" : "s"}</span> : null}</div>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <RunArtifactStrip artifacts={selectedRun.artifacts} /> : null}<div className="tree">{treeNodes.length === 0 ? <div className="empty-state">Waiting for runtime events…</div> : treeNodes.map(node => <button key={node.nodeId} className={`tree-node depth-${nodeDepth(node, treeNodes)} ${node.nodeId === selectedNodeId ? "is-selected" : ""}`} onClick={() => { setSelectedNodeId(node.nodeId); setSelectedEventId(node.lastEvent.eventId); hasManualSelection.current = true; }}><span className={`node-state node-${node.status}`} /> <span className="tree-label">{node.label}</span><span className="tree-count">{node.eventCount.toString().padStart(2, "0")}</span></button>)}</div></div> : <div className="empty-state graph-empty"><span className="empty-icon">⌁</span><p>Select an execution</p><small>The graph and event stream will appear here.</small></div>}
-        </section>
+        </section> : null}
 
         <section className="panel detail-panel">
-          <div className="panel-heading"><div><p className="eyebrow">Node Inspector</p><h2 data-testid="inspector-title">{selectedEvent ? labelForEvent(selectedEvent) : "Awaiting signal"}</h2></div>{selectedEvent ? <span className="sequence-badge">#{selectedEvent.sequence.toString().padStart(3, "0")}</span> : null}</div>
+          <div className="panel-heading"><div><p className="eyebrow">Result Inspector</p><h2 data-testid="inspector-title">{selectedEvent ? labelForEvent(selectedEvent) : "Awaiting signal"}</h2></div>{selectedRun ? <span className={`state-chip state-${selectedRun.status}`}>{statusLabel(selectedRun.status)}</span> : null}</div>
+          {selectedRun ? <div className="execution-summary"><span data-testid="run-artifact-count">{artifacts.length} artifact{artifacts.length === 1 ? "" : "s"}</span><button className="ghost-button" onClick={() => setShowExecutionDetails(value => !value)}>{showExecutionDetails ? "Hide" : "Show"} execution details ({events.length} events)</button></div> : null}
           {selectedEvent ? <div className="detail-scroll"><div className="detail-block"><span className="detail-key">EVENT TYPE</span><code data-testid="event-type">{selectedEvent.type}</code></div><div className="detail-block"><span className="detail-key">SOURCE / TIME</span><span>{selectedEvent.source} · {formatTime(selectedEvent.occurredAt)}</span></div><PayloadView payload={selectedEvent.payload} />{selectedNode ? <div className="detail-block"><span className="detail-key">CHILD NODES</span><span>{selectedNode.eventCount} events observed · last type {selectedNode.lastEvent.type}</span></div> : null}{showApprovalCard && selectedRun?.approval && selectedEvent ? (
             <>
               <OracleCard
@@ -398,7 +401,7 @@ export default function App() {
         </section>
       </section>
 
-      <section className="timeline-strip panel"><div className="timeline-heading"><p className="eyebrow">Event Timeline</p><span>{events.length} captured events</span></div><div className="timeline">{events.length === 0 ? <span className="timeline-empty">No events captured.</span> : events.slice(-24).map(event => <button key={event.eventId} className={`timeline-event ${event.eventId === selectedEvent?.eventId ? "is-selected" : ""}`} onClick={() => { setSelectedEventId(event.eventId); setSelectedNodeId(event.nodeId); hasManualSelection.current = true; }}><span className="timeline-time">{formatTime(event.occurredAt)}</span><span className={`timeline-marker marker-${isTerminalEvent(event) ? "terminal" : event.type.includes("approval") ? "approval" : "event"}`} /><span className="timeline-type">{event.type}</span><span className="timeline-source">{event.source}</span></button>)}</div></section>
+      {showExecutionDetails ? <section className="timeline-strip panel"><div className="timeline-heading"><p className="eyebrow">Event Timeline</p><span>{events.length} captured events</span></div><div className="timeline">{events.length === 0 ? <span className="timeline-empty">No events captured.</span> : events.slice(-24).map(event => <button key={event.eventId} className={`timeline-event ${event.eventId === selectedEvent?.eventId ? "is-selected" : ""}`} onClick={() => { setSelectedEventId(event.eventId); setSelectedNodeId(event.nodeId); hasManualSelection.current = true; }}><span className="timeline-time">{formatTime(event.occurredAt)}</span><span className={`timeline-marker marker-${isTerminalEvent(event) ? "terminal" : event.type.includes("approval") ? "approval" : "event"}`} /><span className="timeline-type">{event.type}</span><span className="timeline-source">{event.source}</span></button>)}</div></section> : null}
     </main>
   );
 }
@@ -488,7 +491,7 @@ function TerminalCard({ event, advice, onAsk, busy, available }: { event: Runtim
 
 function ArtifactList({ artifacts }: { artifacts: ArtifactMetadata[] }) {
   if (artifacts.length === 0) return null;
-  return <div className="detail-block artifacts-block"><span className="detail-key">ARTIFACTS</span>{artifacts.map(artifact => <a className="artifact-row" href={`/artifacts/${encodeURIComponent(artifact.artifactId)}`} target="_blank" rel="noreferrer" key={artifact.artifactId}><span><strong>{artifact.name}</strong><small>{artifact.kind} · {formatBytes(artifact.size)}</small></span><span className="artifact-arrow">↗</span></a>)}</div>;
+  return <div className="detail-block artifacts-block"><span className="detail-key">ARTIFACTS</span>{artifacts.map(artifact => <a className="artifact-row" href={`/artifacts/${encodeURIComponent(artifact.artifactId)}`} target="_blank" rel="noreferrer" key={artifact.artifactId} data-testid="run-artifact-link"><span><strong>{artifact.name}</strong><small>{artifact.kind} · {formatBytes(artifact.size)}</small></span><span className="artifact-arrow">↗</span></a>)}</div>;
 }
 
 function RunArtifactStrip({ artifacts }: { artifacts: ArtifactMetadata[] }) {

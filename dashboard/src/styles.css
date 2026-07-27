@@ -370,6 +370,19 @@ h2 {
   background: rgba(183, 110, 0, 0.08);
 }
 
+.workspace.summary-mode {
+  grid-template-columns: minmax(240px, 1fr) minmax(480px, 3.2fr);
+}
+
+.execution-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
 .state-completed_with_warnings {
   border-color: var(--warning);
   color: var(--warning);

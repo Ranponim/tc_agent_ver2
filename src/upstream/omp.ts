@@ -8,6 +8,8 @@ import { RunRejectedError } from "../runtime.js";
 
 export function normalizeOmpEvent(event: UpstreamEvent, nodeId: string): Omit<EventInput, "source" | "visibility"> | undefined {
   if (event.type === "response") return undefined;
+  const nativeSkill = nativeSkillEvent(event, nodeId);
+  if (nativeSkill) return nativeSkill;
   if (event.type === "extension_ui_request" && !dialogFromEvent(event)) {
     return { nodeId, type: "omp.extension_ui.notice", payload: summarizeOmpEvent(event) };
   }
@@ -23,6 +25,61 @@ export function normalizeOmpEvent(event: UpstreamEvent, nodeId: string): Omit<Ev
   const explicit = event.type ? typeMap[event.type] : undefined;
   if (!explicit) return undefined;
   return { nodeId, type: explicit, payload: summarizeOmpEvent(event) };
+}
+
+type NormalizedOmpEvent = Omit<EventInput, "source" | "visibility">;
+
+function nativeSkillEvent(event: UpstreamEvent, nodeId: string): NormalizedOmpEvent | undefined {
+  if (event.type !== "message_start" && event.type !== "message_end") return undefined;
+  const message = asRecord(event.message);
+  if (message?.customType !== "skill-prompt") return undefined;
+  const details = asRecord(message.details);
+  const name = typeof details?.name === "string" ? details.name : "unknown";
+  const payload: Record<string, unknown> = { name, provenance: "native" };
+  for (const field of ["path", "args", "lineCount"] as const) {
+    if (typeof details?.[field] === "string" || typeof details?.[field] === "number") payload[field] = details[field];
+  }
+  return {
+    nodeId: `${nodeId}_skill_${safeNodeSegment(name)}`,
+    type: event.type === "message_start" ? "omp.skill.started" : "omp.skill.finished",
+    payload
+  };
+}
+
+class OmpSkillTracker {
+  private readonly active = new Map<string, { name: string; uri: string; nodeId: string }>();
+
+  public observe(event: UpstreamEvent, nodeIdPrefix: string): NormalizedOmpEvent[] {
+    const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+    if (event.type === "tool_execution_start" && toolCallId && event.toolName === "read") {
+      const args = asRecord(event.args);
+      const uri = typeof args?.path === "string" ? args.path : typeof event.path === "string" ? event.path : undefined;
+      if (!uri?.startsWith("skill://")) return [];
+      const name = uri.slice("skill://".length).split(/[/?#]/, 1)[0] || "unknown";
+      const skill = { name, uri, nodeId: `${nodeIdPrefix}_skill_${safeNodeSegment(name)}` };
+      this.active.set(toolCallId, skill);
+      return [{ nodeId: skill.nodeId, type: "omp.skill.started", payload: { name, uri, toolCallId, provenance: "skill-read" } }];
+    }
+    if (event.type === "tool_execution_end" && toolCallId) {
+      const skill = this.active.get(toolCallId);
+      if (!skill) return [];
+      this.active.delete(toolCallId);
+      return [{
+        nodeId: skill.nodeId,
+        type: "omp.skill.finished",
+        payload: { name: skill.name, uri: skill.uri, toolCallId, isError: event.isError === true, provenance: "skill-read" }
+      }];
+    }
+    return [];
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function safeNodeSegment(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]+/g, "_");
 }
 
 export interface OmpRpcAdapterOptions {
@@ -80,6 +137,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
     const session: { transport: UpstreamTransport; dialog?: UpstreamDialog } = { transport };
     this.sessions.set(context.runId, session);
     const ordered = new OrderedUpstreamEvents(context, "omp-rpc-adapter");
+    const skills = new OmpSkillTracker();
     const completion = new Promise<void>((resolve, reject) => {
       let settled = false;
       const settleOnce = (callback: () => void) => {
@@ -89,6 +147,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
       };
       transport.onEvent(event => {
         const normalized = normalizeOmpEvent(event, nodeIdPrefix);
+        const derived = skills.observe(event, nodeIdPrefix);
         const dialog = event.type === "extension_ui_request" ? dialogFromEvent(event) : undefined;
         const task = ordered.enqueue(event, normalized, dialog ? async () => {
           session.dialog = dialog;
@@ -96,7 +155,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
           session.dialog = undefined;
           if (decision.kind === "cancelled") throw new RunCancelledError();
           if (decision.kind === "rejected") throw new RunRejectedError(decision.reason);
-        } : undefined);
+        } : undefined, derived);
         void task.catch(error => settleOnce(() => reject(error)));
         if (event.type === "agent_end") settleOnce(resolve);
       });
