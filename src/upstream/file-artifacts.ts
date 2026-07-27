@@ -13,9 +13,8 @@ export interface ArtifactPromotionFailure {
   toolCallId: string;
   path: string;
   error: {
-    name: string;
     message: string;
-    code?: string;
+    code: "file_unavailable";
   };
 }
 
@@ -32,6 +31,7 @@ const contentTypes: Readonly<Record<string, string>> = {
 
 export class FileArtifactTracker {
   private readonly writes = new Map<string, ObservedWrite>();
+  private readonly completedToolCallIds = new Set<string>();
 
   public constructor(
     private readonly artifactStore: ArtifactStore,
@@ -41,7 +41,7 @@ export class FileArtifactTracker {
   public async observe(event: UpstreamEvent): Promise<FileArtifactObservation | undefined> {
     if (event.type === "tool_execution_start") {
       const write = observedWrite(event);
-      if (write) this.writes.set(write.toolCallId, write);
+      if (write && !this.completedToolCallIds.has(write.toolCallId)) this.writes.set(write.toolCallId, write);
       return undefined;
     }
 
@@ -51,6 +51,7 @@ export class FileArtifactTracker {
     const write = this.writes.get(toolCallId);
     if (!write) return undefined;
     this.writes.delete(toolCallId);
+    this.completedToolCallIds.add(toolCallId);
     if (isError(event)) return undefined;
 
     try {
@@ -75,7 +76,8 @@ export function isArtifactPromotionFailure(observation: FileArtifactObservation)
 }
 
 function observedWrite(event: UpstreamEvent): ObservedWrite | undefined {
-  if (toolNameFrom(event) !== "write" && toolNameFrom(event) !== "write_file") return undefined;
+  const toolName = toolNameFrom(event);
+  if (toolName !== "write" && toolName !== "write_file") return undefined;
   const toolCallId = toolCallIdFrom(event);
   const path = pathFrom(event);
   return toolCallId && path ? { toolCallId, path } : undefined;
@@ -116,15 +118,15 @@ function contentTypeFor(path: string): string {
 }
 
 function promotionFailure(write: ObservedWrite, error: unknown): ArtifactPromotionFailure {
-  const exception = error instanceof Error ? error : new Error(String(error));
-  const code = typeof (error as { code?: unknown })?.code === "string"
-    ? (error as { code: string }).code
-    : undefined;
+  void error;
   return {
     type: "artifact.promotion_failed",
     toolCallId: write.toolCallId,
-    path: write.path,
-    error: { name: exception.name, message: exception.message, code }
+    path: basename(write.path),
+    error: {
+      code: "file_unavailable",
+      message: "The observed output file could not be promoted."
+    }
   };
 }
 

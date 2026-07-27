@@ -36,7 +36,7 @@ describe("FileArtifactTracker", () => {
         type: "tool_execution_end",
         toolName: "write",
         toolCallId: "write-1",
-        result: { isError: false }
+        isError: false
       });
 
       expect(observation).toMatchObject({ name: "generated-report.bin", runId: "run_written_file" });
@@ -58,7 +58,7 @@ describe("FileArtifactTracker", () => {
         type: "tool_execution_end",
         toolName: "write_file",
         toolCallId: "write-2",
-        toolResult: { isError: true }
+        isError: true
       });
 
       expect(await store.listByRun("run_failed_write")).toEqual([]);
@@ -75,11 +75,58 @@ describe("FileArtifactTracker", () => {
         type: "tool_execution_end",
         toolName: "write",
         toolCallId: "write-3",
-        result: { isError: false }
+        isError: false
       });
 
-      expect(observation).toMatchObject({ type: "artifact.promotion_failed", toolCallId: "write-3", path });
+      expect(observation).toMatchObject({
+        type: "artifact.promotion_failed",
+        toolCallId: "write-3",
+        path: "missing.txt",
+        error: { code: "file_unavailable", message: "The observed output file could not be promoted." }
+      });
+      const serialized = JSON.stringify(observation);
+      expect(serialized).not.toContain(path);
+      expect(serialized).not.toContain(root);
+      expect(serialized).not.toContain("ENOENT");
       expect(await store.listByRun("run_missing_file")).toEqual([]);
+    });
+  });
+
+  it("does not promote a completed write when its start/end pair is replayed", async () => {
+    await withStore(async (root, store) => {
+      const path = join(root, "replayed.txt");
+      const tracker = new FileArtifactTracker(store, "run_replayed_write");
+      const start = { type: "tool_execution_start", toolName: "write", toolCallId: "write-replayed", args: { path } } as const;
+      const end = { type: "tool_execution_end", toolName: "write", toolCallId: "write-replayed", isError: false } as const;
+
+      await tracker.observe(start);
+      await writeFile(path, "first version");
+      await tracker.observe(end);
+      await writeFile(path, "replayed version");
+      await tracker.observe(start);
+      await tracker.observe(end);
+
+      const artifacts = await store.listByRun("run_replayed_write");
+      expect(artifacts).toHaveLength(1);
+      expect(await store.read(artifacts[0]!.artifactId)).toEqual(Buffer.from("first version"));
+    });
+  });
+
+  it("keeps nested result isError as a fallback for non-pi envelopes", async () => {
+    await withStore(async (root, store) => {
+      const path = join(root, "fallback-error.txt");
+      const tracker = new FileArtifactTracker(store, "run_fallback_error");
+      await tracker.observe({ type: "tool_execution_start", toolName: "write", toolCallId: "write-fallback", args: { path } });
+      await writeFile(path, "partial output");
+
+      await tracker.observe({
+        type: "tool_execution_end",
+        toolName: "write",
+        toolCallId: "write-fallback",
+        result: { isError: true }
+      });
+
+      expect(await store.listByRun("run_fallback_error")).toEqual([]);
     });
   });
 
@@ -90,7 +137,7 @@ describe("FileArtifactTracker", () => {
       await writeFile(path, "must remain unpromoted");
 
       await tracker.observe({ type: "tool_execution_start", toolName: "bash", toolCallId: "bash-1", args: { path } });
-      await tracker.observe({ type: "tool_execution_end", toolName: "bash", toolCallId: "bash-1", result: { isError: false } });
+      await tracker.observe({ type: "tool_execution_end", toolName: "bash", toolCallId: "bash-1", isError: false });
 
       expect(await store.listByRun("run_unrelated_tool")).toEqual([]);
     });
@@ -121,7 +168,7 @@ describe("OrderedUpstreamEvents file artifacts", () => {
       );
       await writeFile(path, "ordered output");
       await ordered.enqueue(
-        { type: "tool_execution_end", toolName: "write", toolCallId: "write-ordered", result: { isError: false } },
+        { type: "tool_execution_end", toolName: "write", toolCallId: "write-ordered", isError: false },
         { nodeId: "tool", type: "pi.tool.finished", payload: {} }
       );
       await ordered.enqueue({ type: "agent_settled" }, { nodeId: "agent", type: "pi.agent.settled", payload: {} });
@@ -154,7 +201,7 @@ describe("OrderedUpstreamEvents file artifacts", () => {
         { nodeId: "tool", type: "pi.tool.started", payload: {} }
       );
       await ordered.enqueue(
-        { type: "tool_execution_end", toolName: "write", toolCallId: "missing-ordered", result: { isError: false } },
+        { type: "tool_execution_end", toolName: "write", toolCallId: "missing-ordered", isError: false },
         { nodeId: "tool", type: "pi.tool.finished", payload: {} }
       );
 
