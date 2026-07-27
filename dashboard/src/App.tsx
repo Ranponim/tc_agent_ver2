@@ -28,6 +28,7 @@ import "./styles.css";
 
 const terminalRunStatuses = new Set<RunSummary["status"]>([
   "completed",
+  "completed_with_warnings",
   "failed",
   "rejected",
   "cancelled"
@@ -66,7 +67,7 @@ function pickInitialFocus(events: RuntimeEvent[], run: RunSummary): RuntimeEvent
 function pickStatusFromEvent(event: RuntimeEvent): RunSummary["status"] | undefined {
   switch (event.type) {
     case "run.finished":
-      return "completed";
+      return completionSummary(event.payload)?.status ?? "completed";
     case "run.rejected":
       return "rejected";
     case "run.cancelled":
@@ -76,6 +77,16 @@ function pickStatusFromEvent(event: RuntimeEvent): RunSummary["status"] | undefi
     default:
       return undefined;
   }
+}
+
+function completionSummary(payload: unknown): { status?: "completed_with_warnings"; warnings: string[]; artifactCount?: number } | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const value = payload as Record<string, unknown>;
+  return {
+    status: value.status === "completed_with_warnings" ? "completed_with_warnings" : undefined,
+    warnings: Array.isArray(value.warnings) ? value.warnings.filter((warning): warning is string => typeof warning === "string") : [],
+    artifactCount: typeof value.artifactCount === "number" ? value.artifactCount : undefined
+  };
 }
 
 function extractActor(payload: unknown): { id: string; reason?: string } | undefined {
@@ -441,6 +452,7 @@ function ApprovalCard({ run, note, onNoteChange, editableValues, onEditableValue
 
 function TerminalCard({ event, advice, onAsk, busy, available }: { event: RuntimeEvent; advice?: OracleAdvice; onAsk: (question: OracleQuestion) => void; busy: boolean; available: boolean }) {
   const actor = extractActor(event.payload);
+  const completion = event.type === "run.finished" ? completionSummary(event.payload) : undefined;
   const headline = (() => {
     switch (event.type) {
       case "run.rejected":
@@ -450,16 +462,18 @@ function TerminalCard({ event, advice, onAsk, busy, available }: { event: Runtim
       case "run.failed":
         return "Run failed";
       case "run.finished":
-        return "Run completed";
+        return completion?.status === "completed_with_warnings" ? "Run completed with warnings" : "Run completed";
       default:
         return labelForEvent(event);
     }
   })();
   return (
-    <div className="approval-card terminal">
+    <div className={`approval-card terminal ${completion?.status === "completed_with_warnings" ? "terminal-warning" : ""}`}>
       <div className="approval-title"><span className="approval-icon">✓</span><div><span className="eyebrow">Terminal decision</span><strong>{headline}</strong></div></div>
       {actor?.reason ? <p className="approval-reason">{actor.reason}</p> : null}
+      {completion?.warnings.map(warning => <p className="approval-reason terminal-warning-copy" key={warning}>{warning}</p>)}
       <div className="evidence-list"><span className="detail-key">DECIDED BY</span><code>{actor?.id ?? "runtime"}</code><span className="detail-key">AT</span><code>{formatTime(event.occurredAt)}</code><span className="detail-key">EVENT</span><code>{event.type} · #{event.sequence.toString().padStart(3, "0")}</code></div>
+      {completion?.artifactCount !== undefined ? <div className="evidence-list"><span className="detail-key">ARTIFACTS</span><code>{completion.artifactCount} generated artifact{completion.artifactCount === 1 ? "" : "s"}</code></div> : null}
       {advice ? (
         <div className="oracle-result">
           <div className="oracle-headline"><span className={`rec-pill rec-${advice.recommendation}`}>{advice.recommendation.toUpperCase()}</span><span className="oracle-confidence">confidence {Math.round(advice.confidence * 100)}%</span></div>

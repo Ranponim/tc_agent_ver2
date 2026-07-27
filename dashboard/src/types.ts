@@ -1,4 +1,4 @@
-export type RunStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "rejected" | "cancelled";
+export type RunStatus = "queued" | "running" | "waiting_approval" | "completed" | "completed_with_warnings" | "failed" | "rejected" | "cancelled";
 export type RunMode = "test" | "omp-rpc" | "pi-rpc";
 
 export type OracleQuestion = "approve" | "reject" | "modify" | "review";

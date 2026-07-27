@@ -332,6 +332,7 @@ h2 {
 .status-running { background: var(--primary); }
 .status-waiting_approval { background: var(--warning); }
 .status-completed { background: var(--success); }
+.status-completed_with_warnings { background: var(--warning); }
 .status-failed { background: var(--danger); }
 .status-rejected { background: var(--danger); }
 .status-cancelled { background: var(--danger); }
@@ -346,6 +347,7 @@ h2 {
 .status-text-waiting_approval { color: var(--warning); }
 .status-text-running { color: var(--primary); }
 .status-text-completed { color: var(--success); }
+.status-text-completed_with_warnings { color: var(--warning); }
 .status-text-failed,
 .status-text-rejected,
 .status-text-cancelled { color: var(--danger); }
@@ -363,6 +365,12 @@ h2 {
 }
 
 .state-waiting_approval {
+  border-color: var(--warning);
+  color: var(--warning);
+  background: rgba(183, 110, 0, 0.08);
+}
+
+.state-completed_with_warnings {
   border-color: var(--warning);
   color: var(--warning);
   background: rgba(183, 110, 0, 0.08);
@@ -663,6 +671,16 @@ h2 {
 .approval-card.terminal .approval-icon {
   border-color: var(--text-soft);
   color: var(--text-soft);
+}
+
+.approval-card.terminal.terminal-warning {
+  border-color: var(--warning);
+}
+
+.approval-card.terminal.terminal-warning .approval-icon,
+.terminal-warning-copy {
+  border-color: var(--warning);
+  color: var(--warning);
 }
 
 .approval-title strong {

@@ -153,4 +153,51 @@ describe("Runtime Observatory", () => {
       expect.objectContaining({ payload: { patch: { input: "SELECT id" } } })
     ));
   });
+
+  it("renders terminal warnings and artifacts for a completed run with warnings", async () => {
+    const artifact = {
+      artifactId: "artifact_report",
+      runId: "run_warning",
+      name: "report.md",
+      kind: "markdown",
+      uri: "file:///tmp/report.md",
+      contentType: "text/markdown",
+      size: 42,
+      sha256: "abc123",
+      createdAt: "2026-07-27T00:00:00.000Z"
+    };
+    const warningRun = {
+      runId: "run_warning",
+      mode: "pi-rpc",
+      status: "completed_with_warnings",
+      inputPath: "sample-design.md",
+      startedAt: "2026-07-27T00:00:00.000Z",
+      finishedAt: "2026-07-27T00:01:00.000Z",
+      currentNodeId: "pi.complete",
+      artifacts: [artifact]
+    };
+    api.listRuns.mockResolvedValue([warningRun]);
+    api.getRun.mockResolvedValue(warningRun);
+    api.getEvents.mockResolvedValue([{
+      schemaVersion: 1,
+      eventId: "evt_finished",
+      runId: "run_warning",
+      sequence: 4,
+      nodeId: "pi.complete",
+      type: "run.finished",
+      source: "runtime-manager",
+      payload: { status: "completed_with_warnings", warnings: ["Pi stopped after writing the report"], artifactCount: 1 },
+      visibility: "summary",
+      occurredAt: "2026-07-27T00:01:00.000Z"
+    }]);
+    api.getArtifacts.mockResolvedValue([artifact]);
+
+    render(<App />);
+
+    expect(await screen.findAllByText("COMPLETED WITH WARNINGS")).toHaveLength(2);
+    expect(await screen.findByText("Run completed with warnings")).toBeVisible();
+    expect(screen.getByText("Pi stopped after writing the report")).toBeVisible();
+    expect(screen.getByTestId("run-artifact-count")).toHaveTextContent("1 artifact");
+    expect(screen.getByTestId("run-artifact-link")).toHaveAttribute("href", "/artifacts/artifact_report");
+  });
 });
