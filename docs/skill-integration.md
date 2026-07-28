@@ -155,6 +155,60 @@ Do not publish raw chain-of-thought, hidden prompts, credentials, access tokens,
 - `evidence`: a pointer to a controlled artifact/location.
 - `redacted`: operational failure information after secret removal.
 
+## Analytics Event Contract
+
+Private runtime adapters must publish explicit lifecycle events when they want work to be included in analytics. Analytics never infers a skill, phase, or lifecycle from prompt text, source labels, artifact names, or other free-form content.
+
+### Skill lifecycle
+
+Emit `skill.started`, `skill.finished`, and `skill.failed` with both non-empty, stable `skillId` and `invocationId` values in the event payload. `skillId` identifies the skill across runs; `invocationId` identifies one invocation of that skill and must be reused for its corresponding terminal event.
+
+```json
+{
+  "type": "skill.started",
+  "payload": {
+    "skillId": "design_pairwise_tests",
+    "invocationId": "call_01"
+  }
+}
+```
+
+Events missing either identifier are not classified as skill lifecycle activity.
+
+### Harness lifecycle
+
+Emit the harness lifecycle explicitly for each applicable phase:
+
+```text
+harness.plan.started      harness.plan.finished      harness.plan.failed
+harness.build.started     harness.build.finished     harness.build.failed
+harness.evaluate.started  harness.evaluate.finished  harness.evaluate.failed
+```
+
+These are the canonical `plan`, `build`, and `evaluate` analytics phases. The event `source` is used as the harness identity; prompt text is never used to derive it.
+
+### Artifact producer attribution
+
+Artifact metadata may include optional `producer` attribution. Provide the identifiers known to the adapter so analytics can attribute artifact counts without inspecting artifact content:
+
+```ts
+producer?: {
+  agentId?: string;
+  skillId?: string;
+  harness?: string;
+  phase?: "plan" | "build" | "evaluate";
+  nodeId?: string;
+};
+```
+
+Artifacts without `producer` remain valid but are reported as unattributed.
+
+### Classification and API safety
+
+Unmapped runtime events remain observable in the normal event stream; analytics reports them through `quality.unclassifiedEventCount` rather than assigning an artificial `unknown` skill or inferring a mapping from prompt text.
+
+The aggregate-only analytics endpoints are `GET /analytics/dimensions` and `GET /analytics/overview`. Their responses contain filter dimensions, aggregate metrics, and aggregate data-quality counts only. They do not expose event payloads, input paths, storage paths, prompts, environment-variable values, or artifact contents.
+
 ## Artifact Contract
 
 ```ts
