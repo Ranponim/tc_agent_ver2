@@ -9,3 +9,4 @@ export {
   type RuntimeAnalyticsMapper
 } from "./canonical.js";
 export { aggregateAnalytics, collectAnalyticsDimensions } from "./aggregate.js";
+export { AnalyticsService, type AnalyticsServiceOptions } from "./service.js";

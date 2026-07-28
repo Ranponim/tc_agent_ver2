@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve, sep } from "node:path";
+import type { AnalyticsSnapshot } from "./analytics/index.js";
 import {
   commandSchema,
   type ApprovalDecision,
@@ -14,7 +15,8 @@ import {
   type RunMode,
   type RunStatus,
   type RunSummary,
-  type ArtifactStore
+  type ArtifactStore,
+  type RuntimeEvent
 } from "./contracts.js";
 import { TestPipelineRuntime } from "./test-runtime.js";
 
@@ -86,6 +88,7 @@ export interface RuntimeManagerOptions {
 
 export class RuntimeManager {
   private readonly runs = new Map<string, RunRecord>();
+  private readonly analyticsListeners = new Set<() => void>();
   private readonly testRuntime: PipelineRuntime;
   private readonly executors: Partial<Record<RunMode, PipelineRuntime>>;
 
@@ -152,6 +155,29 @@ export class RuntimeManager {
       b.summary.startedAt.localeCompare(a.summary.startedAt)
     );
     return Promise.all(records.map(record => this.snapshot(record.summary)));
+  }
+
+  public async analyticsSnapshot(): Promise<AnalyticsSnapshot> {
+    const runs = await this.listRuns();
+    const eventsByRun = new Map<string, RuntimeEvent[]>();
+    const artifactsByRun = new Map<string, ArtifactMetadata[]>();
+    await Promise.all(runs.map(async run => {
+      eventsByRun.set(run.runId, await this.options.eventStore.list(run.runId, 0));
+      artifactsByRun.set(run.runId, await this.options.artifactStore.listByRun(run.runId));
+    }));
+    return { runs, eventsByRun, artifactsByRun };
+  }
+
+  /**
+   * Runtime-managed artifact creation emits `artifact.created`, so successful
+   * appends invalidate analytics. Direct ArtifactStore writers must emit that
+   * event themselves until ArtifactStore supports subscriptions.
+   */
+  public onAnalyticsChanged(listener: () => void): () => void {
+    this.analyticsListeners.add(listener);
+    return () => {
+      this.analyticsListeners.delete(listener);
+    };
   }
 
   public async listEvents(runId: string, after = 0) {
@@ -423,9 +449,11 @@ export class RuntimeManager {
     }
   }
 
-  private async append(record: RunRecord, input: EventInput) {
+  private async append(record: RunRecord, input: EventInput): Promise<RuntimeEvent> {
     record.summary.currentNodeId = input.nodeId;
-    return this.options.eventStore.append(record.summary.runId, input);
+    const event = await this.options.eventStore.append(record.summary.runId, input);
+    for (const listener of this.analyticsListeners) listener();
+    return event;
   }
 
   private requireRun(runId: string): RunRecord {
