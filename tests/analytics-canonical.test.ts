@@ -20,11 +20,17 @@ function event(type: string, payload: unknown = {}, overrides: Partial<RuntimeEv
 
 describe("canonical analytics mapping", () => {
   it("maps native harness lifecycle events", () => {
-    expect(mapCanonicalActivity(event("harness.plan.started"))).toMatchObject({
+    const activity = mapCanonicalActivity(event("harness.plan.started"));
+
+    expect(activity).toMatchObject({
       kind: "harness",
       phase: "plan",
       lifecycle: "started",
-      harness: "tc-test-skill"
+      harness: "tc-test-skill",
+      eventId: "evt_1",
+      runId: "run_1",
+      nodeId: "node_1",
+      occurredAt: "2026-07-28T00:00:00.000Z"
     });
   });
 
@@ -56,6 +62,22 @@ describe("canonical analytics mapping", () => {
   it("rejects incomplete native payloads", () => {
     expect(mapCanonicalActivity(event("skill.finished", { skillId: "design_pairwise_tests" }))).toBeUndefined();
     expect(mapCanonicalActivity(event("approval.rejected", { approvalId: "" }))).toBeUndefined();
+  });
+
+  it("does not send invalid native payloads to upstream mappers", () => {
+    const mapper = (input: RuntimeEvent) => ({
+      kind: "skill" as const,
+      eventId: input.eventId,
+      runId: input.runId,
+      nodeId: input.nodeId,
+      occurredAt: input.occurredAt,
+      skillId: "invalid-fallback",
+      invocationId: "call_4",
+      lifecycle: "started" as const
+    });
+
+    expect(mapCanonicalActivity(event("skill.failed", { skillId: "design_pairwise_tests" }), [mapper])).toBeUndefined();
+    expect(mapCanonicalActivity(event("approval.modified", { approvalId: " " }), [mapper])).toBeUndefined();
   });
 
   it("uses upstream mappers only after native mappings", () => {

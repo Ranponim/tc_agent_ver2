@@ -74,13 +74,25 @@ function payloadString(payload: unknown, key: string): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
+function hasType(types: object, type: string): boolean {
+  return Object.prototype.hasOwnProperty.call(types, type);
+}
+
+function isNativeType(type: string): boolean {
+  return hasType(HARNESS_TYPES, type) || hasType(SKILL_TYPES, type) || hasType(APPROVAL_TYPES, type);
+}
+
 function mapNativeActivity(event: RuntimeEvent): CanonicalActivity | undefined {
-  const harness = HARNESS_TYPES[event.type as keyof typeof HARNESS_TYPES];
+  const harness = hasType(HARNESS_TYPES, event.type)
+    ? HARNESS_TYPES[event.type as keyof typeof HARNESS_TYPES]
+    : undefined;
   if (harness) {
     return { ...activityBase(event), kind: "harness", harness: event.source, phase: harness[0], lifecycle: harness[1] };
   }
 
-  const skillLifecycle = SKILL_TYPES[event.type as keyof typeof SKILL_TYPES];
+  const skillLifecycle = hasType(SKILL_TYPES, event.type)
+    ? SKILL_TYPES[event.type as keyof typeof SKILL_TYPES]
+    : undefined;
   if (skillLifecycle) {
     const skillId = payloadString(event.payload, "skillId");
     const invocationId = payloadString(event.payload, "invocationId");
@@ -88,7 +100,9 @@ function mapNativeActivity(event: RuntimeEvent): CanonicalActivity | undefined {
     return { ...activityBase(event), kind: "skill", skillId, invocationId, lifecycle: skillLifecycle };
   }
 
-  const approvalLifecycle = APPROVAL_TYPES[event.type as keyof typeof APPROVAL_TYPES];
+  const approvalLifecycle = hasType(APPROVAL_TYPES, event.type)
+    ? APPROVAL_TYPES[event.type as keyof typeof APPROVAL_TYPES]
+    : undefined;
   if (approvalLifecycle) {
     const approvalId = payloadString(event.payload, "approvalId");
     if (!approvalId) return undefined;
@@ -103,7 +117,7 @@ export function mapCanonicalActivity(
   upstreamMappers: readonly RuntimeAnalyticsMapper[] = []
 ): CanonicalActivity | undefined {
   const nativeActivity = mapNativeActivity(event);
-  if (nativeActivity) return nativeActivity;
+  if (nativeActivity || isNativeType(event.type)) return nativeActivity;
 
   for (const mapper of upstreamMappers) {
     const activity = mapper(event);
