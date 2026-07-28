@@ -41,7 +41,6 @@ await manager.initialize();
 const analytics = new AnalyticsService({
   load: () => manager.analyticsSnapshot()
 });
-const unsubscribeAnalytics = manager.onAnalyticsChanged(() => analytics.invalidate());
 
 const provider = buildProviderFromEnv();
 const oracle = new OracleAdvisor({
@@ -59,9 +58,6 @@ const app = await buildApp(manager, {
   oracle,
   llmProvider: { id: provider.id, displayName: provider.displayName, model: provider.model },
   analytics
-});
-app.addHook("onClose", async () => {
-  unsubscribeAnalytics();
 });
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? "127.0.0.1";

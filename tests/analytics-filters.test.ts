@@ -37,4 +37,10 @@ describe("analytics query parsing", () => {
       to: "2026-07-01T00:00:00Z"
     })).toThrow("from must be earlier than to");
   });
+
+  it("rejects ISO timestamps with impossible calendar dates", () => {
+    expect(() => parseAnalyticsQuery({
+      from: "2026-02-30T00:00:00Z"
+    })).toThrow();
+  });
 });

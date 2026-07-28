@@ -22,17 +22,9 @@ const statusDimension = z.preprocess(
   z.array(runStatusSchema).transform((values) => [...new Set(values)].sort())
 ).default([]);
 
-const timestamp = z.string().transform((value, context) => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Invalid datetime"
-    });
-    return z.NEVER;
-  }
-  return date.toISOString();
-});
+const timestamp = z.string()
+  .datetime({ offset: true })
+  .transform((value) => new Date(value).toISOString());
 
 const querySchema = z.object({
   from: timestamp.optional(),

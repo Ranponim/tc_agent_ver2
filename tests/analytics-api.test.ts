@@ -117,6 +117,7 @@ describe("analytics API", () => {
 
   it.each([
     "/analytics/overview?from=not-a-date",
+    "/analytics/overview?from=2026-02-30T00%3A00%3A00Z",
     "/analytics/overview?from=2026-08-01T00%3A00%3A00Z&to=2026-07-01T00%3A00%3A00Z"
   ])("returns a structured validation error for %s", async (url) => {
     const app = await createAnalyticsApp();
@@ -212,4 +213,49 @@ describe("analytics API", () => {
       });
     }
   );
+
+  it("invalidates analytics on runtime changes and unsubscribes when the app closes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tc-analytics-lifecycle-"));
+    const manager = new RuntimeManager({
+      eventStore: new JsonlEventStore(join(root, "events")),
+      artifactStore: new LocalArtifactStore(join(root, "artifacts")),
+      inputRoot: root,
+      executors: {
+        test: {
+          execute: async () => undefined
+        },
+        "pi-rpc": {
+          execute: async () => undefined
+        }
+      }
+    });
+    await manager.initialize();
+    const analytics = new AnalyticsService({
+      load: () => manager.analyticsSnapshot(),
+      now: () => 0
+    });
+    const app = await buildApp(manager, { analytics });
+    apps.push(app);
+
+    const empty = await app.inject({
+      method: "GET",
+      url: "/analytics/dimensions"
+    });
+    expect(empty.json<{ modes: string[] }>().modes).toEqual([]);
+
+    const testRun = await manager.createRun({ mode: "test" });
+    await expect.poll(async () => (await manager.getRun(testRun.runId))?.status)
+      .toBe("completed");
+    const afterTestRun = await app.inject({
+      method: "GET",
+      url: "/analytics/dimensions"
+    });
+    expect(afterTestRun.json<{ modes: string[] }>().modes).toEqual(["test"]);
+
+    await app.close();
+    const piRun = await manager.createRun({ mode: "pi-rpc" });
+    await expect.poll(async () => (await manager.getRun(piRun.runId))?.status)
+      .toBe("completed");
+    expect((await analytics.dimensions()).modes).toEqual(["test"]);
+  });
 });

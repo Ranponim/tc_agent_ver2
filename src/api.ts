@@ -32,6 +32,13 @@ const oracleQuestionSchema = z.enum(["approve", "reject", "modify", "review"]);
 export async function buildApp(manager: RuntimeManager, options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(cors, { origin: true });
+  const analytics = options.analytics;
+  if (analytics) {
+    const unsubscribeAnalytics = manager.onAnalyticsChanged(() => analytics.invalidate());
+    app.addHook("onClose", async () => {
+      unsubscribeAnalytics();
+    });
+  }
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof RuntimeError) {
