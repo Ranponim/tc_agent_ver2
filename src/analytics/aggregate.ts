@@ -30,7 +30,7 @@ const HARNESS_PHASE_ORDER = new Map([
 
 interface CanonicalRunData {
   activities: CanonicalActivity[];
-  unclassifiedEventCount: number;
+  unclassifiedEventIds: string[];
   artifacts: ArtifactMetadata[];
 }
 
@@ -122,13 +122,13 @@ function canonicalRunData(
     (value) => value.eventId
   );
   const activities: CanonicalActivity[] = [];
-  let unclassifiedEventCount = 0;
+  const unclassifiedEventIds: string[] = [];
   for (const value of events) {
     const activity = mapCanonicalActivity(value, mappers);
     if (activity) {
       activities.push(activity);
     } else {
-      unclassifiedEventCount += 1;
+      unclassifiedEventIds.push(value.eventId);
     }
   }
 
@@ -141,7 +141,7 @@ function canonicalRunData(
 
   return {
     activities: activities.sort(compareActivities),
-    unclassifiedEventCount,
+    unclassifiedEventIds,
     artifacts
   };
 }
@@ -468,7 +468,10 @@ export function aggregateAnalytics(
     return data !== undefined && matchesContentFilters(data, filters);
   });
   const selectedData = runs.map((run) => dataByRun.get(run.runId) as CanonicalRunData);
-  const activities = selectedData.flatMap((data) => data.activities).sort(compareActivities);
+  const activities = dedupeBy(
+    selectedData.flatMap((data) => data.activities).sort(compareActivities),
+    (activity) => activity.eventId
+  );
   const artifacts = dedupeBy(
     selectedData.flatMap((data) => data.artifacts).sort(compareArtifacts),
     (artifact) => artifact.artifactId
@@ -476,7 +479,7 @@ export function aggregateAnalytics(
 
   const terminalRuns = runs.filter((run) => TERMINAL_RUN_STATUSES.has(run.status));
   const completedRuns = terminalRuns.filter((run) => run.status === "completed").length;
-  const runDurations = runs.flatMap((run) => {
+  const runDurations = terminalRuns.flatMap((run) => {
     if (!run.finishedAt) return [];
     const duration = durationBetween(run.startedAt, run.finishedAt);
     return duration === undefined ? [] : [duration];
@@ -493,10 +496,9 @@ export function aggregateAnalytics(
     if (activity.kind === "harness") phaseRuns.get(activity.phase)?.add(activity.runId);
   }
   const artifactRuns = new Set(artifacts.map((artifact) => artifact.runId));
-  const unclassifiedEventCount = selectedData.reduce(
-    (total, data) => total + data.unclassifiedEventCount,
-    0
-  );
+  const unclassifiedEventCount = new Set(
+    selectedData.flatMap((data) => data.unclassifiedEventIds)
+  ).size;
   const unattributedArtifactCount = artifacts.filter(
     (artifact) => !hasArtifactAttribution(artifact)
   ).length;
@@ -555,7 +557,10 @@ export function collectAnalyticsDimensions(
 ): AnalyticsDimensions {
   const runs = [...snapshot.runs].sort((left, right) => compareText(left.runId, right.runId));
   const data = runs.map((run) => canonicalRunData(snapshot, run.runId, mappers));
-  const activities = data.flatMap((value) => value.activities);
+  const activities = dedupeBy(
+    data.flatMap((value) => value.activities).sort(compareActivities),
+    (activity) => activity.eventId
+  );
   const artifacts = dedupeBy(
     data.flatMap((value) => value.artifacts).sort(compareArtifacts),
     (artifact) => artifact.artifactId

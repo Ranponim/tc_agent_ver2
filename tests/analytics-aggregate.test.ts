@@ -254,6 +254,25 @@ describe("aggregateAnalytics", () => {
     expect(result.kpis.runs).toBe(2);
   });
 
+  it("counts a duplicate eventId across included runs only once", () => {
+    const duplicate = event(
+      "evt_duplicate",
+      "skill.started",
+      "2026-07-28T00:01:00.000Z",
+      { skillId: "deduplicated", invocationId: "call_1" }
+    );
+    const result = aggregateAnalytics(snapshot([
+      run({ runId: "run_a" }),
+      run({ runId: "run_b", startedAt: "2026-07-28T01:00:00.000Z" })
+    ], new Map([
+      ["run_a", [{ ...duplicate, runId: "run_a" }]],
+      ["run_b", [{ ...duplicate, runId: "run_b" }]]
+    ])), EMPTY_FILTERS);
+
+    expect(result.kpis.skillCalls).toBe(1);
+    expect(result.skills[0]?.started).toBe(1);
+  });
+
   it("uses AND across run and content dimensions while selecting complete matching runs", () => {
     const runs = [
       run({ runId: "alpha_test", mode: "test" }),
@@ -388,6 +407,25 @@ describe("aggregateAnalytics", () => {
 
     expect(result.kpis.medianDurationMs).toBe(200);
     expect(result.skills[0]?.medianDurationMs).toBe(200);
+  });
+
+  it("excludes nonterminal runs with stale finishedAt values from median duration", () => {
+    const result = aggregateAnalytics(snapshot([
+      run({
+        runId: "completed",
+        status: "completed",
+        startedAt: "2026-07-28T00:00:00.000Z",
+        finishedAt: "2026-07-28T00:10:00.000Z"
+      }),
+      run({
+        runId: "running",
+        status: "running",
+        startedAt: "2026-07-28T01:00:00.000Z",
+        finishedAt: "2026-07-28T03:00:00.000Z"
+      })
+    ]), EMPTY_FILTERS);
+
+    expect(result.kpis.medianDurationMs).toBe(600_000);
   });
 
   it("uses hourly UTC trend buckets for ranges of at most 48 hours", () => {
