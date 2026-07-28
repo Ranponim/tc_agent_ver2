@@ -1,0 +1,114 @@
+import type { RuntimeEvent } from "../contracts.js";
+
+interface CanonicalActivityBase {
+  eventId: string;
+  runId: string;
+  nodeId: string;
+  occurredAt: string;
+}
+
+export interface CanonicalHarnessActivity extends CanonicalActivityBase {
+  kind: "harness";
+  harness: string;
+  phase: "plan" | "build" | "evaluate";
+  lifecycle: "started" | "completed" | "failed";
+}
+
+export interface CanonicalSkillActivity extends CanonicalActivityBase {
+  kind: "skill";
+  skillId: string;
+  invocationId: string;
+  lifecycle: "started" | "completed" | "failed";
+}
+
+export interface CanonicalApprovalActivity extends CanonicalActivityBase {
+  kind: "approval";
+  approvalId: string;
+  lifecycle: "requested" | "approved" | "modified" | "rejected";
+}
+
+export type CanonicalActivity =
+  | CanonicalHarnessActivity
+  | CanonicalSkillActivity
+  | CanonicalApprovalActivity;
+
+export type RuntimeAnalyticsMapper = (event: RuntimeEvent) => CanonicalActivity | undefined;
+
+const HARNESS_TYPES = {
+  "harness.plan.started": ["plan", "started"],
+  "harness.plan.finished": ["plan", "completed"],
+  "harness.plan.failed": ["plan", "failed"],
+  "harness.build.started": ["build", "started"],
+  "harness.build.finished": ["build", "completed"],
+  "harness.build.failed": ["build", "failed"],
+  "harness.evaluate.started": ["evaluate", "started"],
+  "harness.evaluate.finished": ["evaluate", "completed"],
+  "harness.evaluate.failed": ["evaluate", "failed"]
+} as const;
+
+const SKILL_TYPES = {
+  "skill.started": "started",
+  "skill.finished": "completed",
+  "skill.failed": "failed"
+} as const;
+
+const APPROVAL_TYPES = {
+  "approval.requested": "requested",
+  "approval.approved": "approved",
+  "approval.modified": "modified",
+  "approval.rejected": "rejected"
+} as const;
+
+function activityBase(event: RuntimeEvent): CanonicalActivityBase {
+  return {
+    eventId: event.eventId,
+    runId: event.runId,
+    nodeId: event.nodeId,
+    occurredAt: event.occurredAt
+  };
+}
+
+function payloadString(payload: unknown, key: string): string | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function mapNativeActivity(event: RuntimeEvent): CanonicalActivity | undefined {
+  const harness = HARNESS_TYPES[event.type as keyof typeof HARNESS_TYPES];
+  if (harness) {
+    return { ...activityBase(event), kind: "harness", harness: event.source, phase: harness[0], lifecycle: harness[1] };
+  }
+
+  const skillLifecycle = SKILL_TYPES[event.type as keyof typeof SKILL_TYPES];
+  if (skillLifecycle) {
+    const skillId = payloadString(event.payload, "skillId");
+    const invocationId = payloadString(event.payload, "invocationId");
+    if (!skillId || !invocationId) return undefined;
+    return { ...activityBase(event), kind: "skill", skillId, invocationId, lifecycle: skillLifecycle };
+  }
+
+  const approvalLifecycle = APPROVAL_TYPES[event.type as keyof typeof APPROVAL_TYPES];
+  if (approvalLifecycle) {
+    const approvalId = payloadString(event.payload, "approvalId");
+    if (!approvalId) return undefined;
+    return { ...activityBase(event), kind: "approval", approvalId, lifecycle: approvalLifecycle };
+  }
+
+  return undefined;
+}
+
+export function mapCanonicalActivity(
+  event: RuntimeEvent,
+  upstreamMappers: readonly RuntimeAnalyticsMapper[] = []
+): CanonicalActivity | undefined {
+  const nativeActivity = mapNativeActivity(event);
+  if (nativeActivity) return nativeActivity;
+
+  for (const mapper of upstreamMappers) {
+    const activity = mapper(event);
+    if (activity) return activity;
+  }
+
+  return undefined;
+}
