@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { AnalyticsService } from "./analytics/index.js";
 import { LocalArtifactStore } from "./artifact-store.js";
 import { JsonlEventStore } from "./event-store.js";
 import { buildApp } from "./api.js";
@@ -37,6 +38,10 @@ for (const mode of Object.keys(executors) as RunMode[]) {
 
 const manager = new RuntimeManager({ eventStore, artifactStore, inputRoot, executors });
 await manager.initialize();
+const analytics = new AnalyticsService({
+  load: () => manager.analyticsSnapshot()
+});
+const unsubscribeAnalytics = manager.onAnalyticsChanged(() => analytics.invalidate());
 
 const provider = buildProviderFromEnv();
 const oracle = new OracleAdvisor({
@@ -52,7 +57,11 @@ const oracle = new OracleAdvisor({
 const app = await buildApp(manager, {
   availableModes,
   oracle,
-  llmProvider: { id: provider.id, displayName: provider.displayName, model: provider.model }
+  llmProvider: { id: provider.id, displayName: provider.displayName, model: provider.model },
+  analytics
+});
+app.addHook("onClose", async () => {
+  unsubscribeAnalytics();
 });
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? "127.0.0.1";

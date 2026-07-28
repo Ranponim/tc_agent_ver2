@@ -22,9 +22,21 @@ const statusDimension = z.preprocess(
   z.array(runStatusSchema).transform((values) => [...new Set(values)].sort())
 ).default([]);
 
+const timestamp = z.string().transform((value, context) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Invalid datetime"
+    });
+    return z.NEVER;
+  }
+  return date.toISOString();
+});
+
 const querySchema = z.object({
-  from: z.string().optional(),
-  to: z.string().optional(),
+  from: timestamp.optional(),
+  to: timestamp.optional(),
   skill: freeFormDimension,
   harness: freeFormDimension,
   mode: modeDimension,
@@ -32,26 +44,22 @@ const querySchema = z.object({
   artifactKind: freeFormDimension
 });
 
-function normalizeTimestamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new Error("invalid timestamp");
-  }
-  return date.toISOString();
-}
-
 export function parseAnalyticsQuery(
   query: Record<string, unknown>,
   now = new Date()
 ): AnalyticsFilters {
   const parsed = querySchema.parse(query);
-  const to = parsed.to ? normalizeTimestamp(parsed.to) : now.toISOString();
+  const to = parsed.to ?? now.toISOString();
   const from = parsed.from
-    ? normalizeTimestamp(parsed.from)
+    ? parsed.from
     : new Date(new Date(to).getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
   if (new Date(from).getTime() >= new Date(to).getTime()) {
-    throw new Error("from must be earlier than to");
+    throw new z.ZodError([{
+      code: z.ZodIssueCode.custom,
+      path: ["from"],
+      message: "from must be earlier than to"
+    }]);
   }
 
   return {

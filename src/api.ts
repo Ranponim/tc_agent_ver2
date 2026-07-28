@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { AnalyticsService, parseAnalyticsQuery } from "./analytics/index.js";
 import { commandTypeSchema, createRunSchema, type CommandType, type RunMode } from "./contracts.js";
 import { BadRequestError, NotFoundError, RuntimeError, RuntimeManager } from "./runtime.js";
 import { type OracleAdvisor, type OracleQuestion } from "./oracle/index.js";
@@ -22,6 +23,8 @@ export interface BuildAppOptions {
   oracle?: OracleAdvisor;
   /** Provider identifier surfaced to clients via `/runtime/info`. */
   llmProvider?: { id: string; displayName: string; model: string };
+  /** Aggregate-only analytics facade. If absent, analytics endpoints return 503. */
+  analytics?: AnalyticsService;
 }
 
 const oracleQuestionSchema = z.enum(["approve", "reject", "modify", "review"]);
@@ -48,6 +51,31 @@ export async function buildApp(manager: RuntimeManager, options: BuildAppOptions
     llm: options.llmProvider ?? null,
     defaultMode: "test" as RunMode
   }));
+
+  app.get("/analytics/dimensions", async (_request, reply) => {
+    if (!options.analytics) {
+      return reply.code(503).send({
+        error: {
+          code: "analytics_unavailable",
+          message: "Analytics is not configured on this server"
+        }
+      });
+    }
+    return options.analytics.dimensions();
+  });
+
+  app.get("/analytics/overview", async (request, reply) => {
+    if (!options.analytics) {
+      return reply.code(503).send({
+        error: {
+          code: "analytics_unavailable",
+          message: "Analytics is not configured on this server"
+        }
+      });
+    }
+    const filters = parseAnalyticsQuery(request.query as Record<string, unknown>);
+    return options.analytics.overview(filters);
+  });
 
   app.post("/runs", async (request, reply) => {
     const created = await manager.createRun(createRunSchema.parse(request.body ?? {}));
