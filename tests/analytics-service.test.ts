@@ -193,6 +193,49 @@ describe("RuntimeManager analytics integration", () => {
     expect(changes).toBe(2);
   });
 
+  it("isolates a throwing analytics listener and still notifies later listeners", async () => {
+    const root = await mkdtemp(join(tmpdir(), "analytics-listener-throws-"));
+    let executions = 0;
+    let finish: () => void = () => undefined;
+    const blocked = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    const manager = new RuntimeManager({
+      eventStore: new JsonlEventStore(join(root, "events")),
+      artifactStore: new LocalArtifactStore(join(root, "artifacts")),
+      inputRoot: root,
+      executors: {
+        test: {
+          execute: async () => {
+            executions += 1;
+            await blocked;
+          }
+        }
+      }
+    });
+    await manager.initialize();
+    manager.onAnalyticsChanged(() => {
+      throw new Error("observer failed");
+    });
+    let healthyChanges = 0;
+    manager.onAnalyticsChanged(() => {
+      healthyChanges += 1;
+    });
+
+    const run = await manager.createRun({ mode: "test" });
+    expect(executions).toBe(1);
+    expect(healthyChanges).toBe(1);
+    expect((await manager.listEvents(run.runId)).map(event => event.type)).toEqual([
+      "run.started"
+    ]);
+
+    finish();
+    await vi.waitFor(async () => {
+      expect((await manager.getRun(run.runId))?.status).toBe("completed");
+    });
+    expect(healthyChanges).toBe(2);
+  });
+
   it("does not notify analytics listeners when an append fails", async () => {
     const appendError = new Error("append failed");
     const eventStore: EventStore = {

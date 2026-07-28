@@ -452,7 +452,13 @@ export class RuntimeManager {
   private async append(record: RunRecord, input: EventInput): Promise<RuntimeEvent> {
     record.summary.currentNodeId = input.nodeId;
     const event = await this.options.eventStore.append(record.summary.runId, input);
-    for (const listener of this.analyticsListeners) listener();
+    for (const listener of this.analyticsListeners) {
+      try {
+        listener();
+      } catch {
+        // Analytics observers must not change successful append semantics.
+      }
+    }
     return event;
   }
 
