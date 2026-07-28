@@ -92,6 +92,14 @@ export interface RunSummary {
   artifacts?: ArtifactMetadata[];
 }
 
+export interface ArtifactProducer {
+  agentId?: string;
+  skillId?: string;
+  harness?: string;
+  phase?: "plan" | "build" | "evaluate";
+  nodeId?: string;
+}
+
 export interface ArtifactMetadata {
   artifactId: string;
   runId: string;
@@ -102,6 +110,7 @@ export interface ArtifactMetadata {
   size: number;
   sha256: string;
   createdAt: string;
+  producer?: ArtifactProducer;
 }
 
 export interface ApprovalRequest {

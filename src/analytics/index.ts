@@ -8,3 +8,4 @@ export {
   type CanonicalSkillActivity,
   type RuntimeAnalyticsMapper
 } from "./canonical.js";
+export { aggregateAnalytics, collectAnalyticsDimensions } from "./aggregate.js";
