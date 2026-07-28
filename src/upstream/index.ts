@@ -15,6 +15,11 @@ export {
 } from "./transport.js";
 export { normalizeOmpEvent } from "./omp.js";
 export { normalizePiEvent } from "./pi.js";
+export {
+  mapOmpAnalyticsActivity,
+  mapPiAnalyticsActivity,
+  UPSTREAM_ANALYTICS_MAPPERS
+} from "./analytics.js";
 
 export interface UpstreamFactoryOptions {
   omp?: ConstructorParameters<typeof OmpRpcAdapter>[0];

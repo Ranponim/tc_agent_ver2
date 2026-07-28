@@ -54,6 +54,25 @@ describe("AnalyticsService", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it("bounds distinct overview entries with least-recently-used eviction", async () => {
+    const load = vi.fn().mockResolvedValue(snapshot);
+    const service = new AnalyticsService({
+      load,
+      maxEntries: 2
+    });
+    const alpha = { ...filters, skills: ["alpha"] };
+    const beta = { ...filters, skills: ["beta"] };
+    const gamma = { ...filters, skills: ["gamma"] };
+
+    await service.overview(alpha);
+    await service.overview(beta);
+    await service.overview(alpha);
+    await service.overview(gamma);
+    await service.overview(beta);
+
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
   it("clears cached dimensions and overviews on invalidation", async () => {
     const load = vi.fn().mockResolvedValue(snapshot);
     const service = new AnalyticsService({ load });
@@ -146,6 +165,43 @@ describe("RuntimeManager analytics integration", () => {
       "run.finished"
     ]);
     expect(result.artifactsByRun.get("run_saved")).toEqual([artifact]);
+  });
+
+  it("persists normalized producer attribution through the public put options", async () => {
+    const root = await mkdtemp(join(tmpdir(), "analytics-producer-"));
+    const store = new LocalArtifactStore(join(root, "artifacts"));
+    await store.initialize();
+
+    const written = await store.put(
+      "run_producer",
+      "report.md",
+      "# report",
+      "text/markdown",
+      "  test-report  ",
+      {
+        producer: {
+          agentId: "  agent-1  ",
+          skillId: "  design_pairwise_tests  ",
+          harness: "  omp-harness  ",
+          phase: "evaluate",
+          nodeId: "  node-1  "
+        }
+      }
+    );
+    const reopened = new LocalArtifactStore(join(root, "artifacts"));
+    await reopened.initialize();
+
+    expect(written).toMatchObject({
+      kind: "test-report",
+      producer: {
+        agentId: "agent-1",
+        skillId: "design_pairwise_tests",
+        harness: "omp-harness",
+        phase: "evaluate",
+        nodeId: "node-1"
+      }
+    });
+    expect(await reopened.get(written.artifactId)).toEqual(written);
   });
 
   it("notifies after successful lifecycle and runtime event appends until unsubscribed", async () => {

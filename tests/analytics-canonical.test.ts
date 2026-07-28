@@ -59,6 +59,27 @@ describe("canonical analytics mapping", () => {
     });
   });
 
+  it("preserves event sequence and trims canonical identifiers", () => {
+    expect(mapCanonicalActivity(event("skill.started", {
+      skillId: "  design_pairwise_tests  ",
+      invocationId: "  call_1  "
+    }, { sequence: 7 }))).toMatchObject({
+      sequence: 7,
+      skillId: "design_pairwise_tests",
+      invocationId: "call_1"
+    });
+    expect(mapCanonicalActivity(event("harness.plan.started", {}, {
+      source: "  tc-test-skill  "
+    }))).toMatchObject({
+      harness: "tc-test-skill"
+    });
+    expect(mapCanonicalActivity(event("approval.approved", {
+      approvalId: "  approval_1  "
+    }))).toMatchObject({
+      approvalId: "approval_1"
+    });
+  });
+
   it("rejects incomplete native payloads", () => {
     expect(mapCanonicalActivity(event("skill.finished", { skillId: "design_pairwise_tests" }))).toBeUndefined();
     expect(mapCanonicalActivity(event("approval.rejected", { approvalId: "" }))).toBeUndefined();
@@ -80,14 +101,15 @@ describe("canonical analytics mapping", () => {
     expect(mapCanonicalActivity(event("approval.modified", { approvalId: " " }), [mapper])).toBeUndefined();
   });
 
-  it("uses upstream mappers only after native mappings", () => {
+  it("uses upstream mappers only after native mappings and supplies their event sequence", () => {
     const mapper = (input: RuntimeEvent) => input.type === "omp.skill.completed"
       ? { kind: "skill" as const, eventId: input.eventId, runId: input.runId, nodeId: input.nodeId, occurredAt: input.occurredAt, skillId: "omp", invocationId: "call_2", lifecycle: "completed" as const }
       : undefined;
 
-    expect(mapCanonicalActivity(event("omp.skill.completed"), [mapper])).toMatchObject({
+    expect(mapCanonicalActivity(event("omp.skill.completed", {}, { sequence: 9 }), [mapper])).toMatchObject({
       kind: "skill",
-      skillId: "omp"
+      skillId: "omp",
+      sequence: 9
     });
     expect(mapCanonicalActivity(event("harness.build.failed"), [input => ({
       kind: "skill",

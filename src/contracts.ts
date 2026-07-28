@@ -100,6 +100,10 @@ export interface ArtifactProducer {
   nodeId?: string;
 }
 
+export interface ArtifactPutOptions {
+  producer?: ArtifactProducer;
+}
+
 export interface ArtifactMetadata {
   artifactId: string;
   runId: string;
@@ -157,8 +161,16 @@ export interface EventStore {
 
 export interface ArtifactStore {
   initialize(): Promise<void>;
-  put(runId: string, name: string, content: string | Uint8Array, contentType: string, kind: string): Promise<ArtifactMetadata>;
+  put(
+    runId: string,
+    name: string,
+    content: string | Uint8Array,
+    contentType: string,
+    kind: string,
+    options?: ArtifactPutOptions
+  ): Promise<ArtifactMetadata>;
   get(artifactId: string): Promise<ArtifactMetadata | undefined>;
   read(artifactId: string): Promise<Uint8Array | undefined>;
   listByRun(runId: string): Promise<ArtifactMetadata[]>;
+  onChanged?(listener: (artifact: ArtifactMetadata) => void): () => void;
 }

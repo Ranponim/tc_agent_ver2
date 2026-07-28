@@ -171,6 +171,11 @@ describe("PiRpcAdapter", () => {
       transport.emit({
         type: "tool_execution_end",
         toolName: "report",
+        agentId: " agent-1 ",
+        skillId: " report-skill ",
+        harness: " pi-harness ",
+        phase: "build",
+        nodeId: " report-node ",
         toolResult: {
           content: [{ type: "text", text: JSON.stringify({ report }) }]
         }
@@ -181,7 +186,17 @@ describe("PiRpcAdapter", () => {
       const types = (await eventStore.list(run.runId)).map(event => event.type);
       expect(types).toContain("artifact.created");
       expect(types.indexOf("artifact.created")).toBeLessThan(types.indexOf("run.finished"));
-      expect(await artifactStore.listByRun(run.runId)).toHaveLength(1);
+      expect(await artifactStore.listByRun(run.runId)).toEqual([
+        expect.objectContaining({
+          producer: {
+            agentId: "agent-1",
+            skillId: "report-skill",
+            harness: "pi-harness",
+            phase: "build",
+            nodeId: "report-node"
+          }
+        })
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

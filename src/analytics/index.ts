@@ -1,5 +1,9 @@
 export * from "./types.js";
-export { analyticsCacheKey, parseAnalyticsQuery } from "./filters.js";
+export {
+  analyticsCacheKey,
+  DEFAULT_ANALYTICS_CACHE_TTL_MS,
+  parseAnalyticsQuery
+} from "./filters.js";
 export {
   mapCanonicalActivity,
   type CanonicalActivity,

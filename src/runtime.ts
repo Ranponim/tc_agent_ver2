@@ -89,6 +89,7 @@ export interface RuntimeManagerOptions {
 export class RuntimeManager {
   private readonly runs = new Map<string, RunRecord>();
   private readonly analyticsListeners = new Set<() => void>();
+  private artifactAnalyticsUnsubscribe?: () => void;
   private readonly testRuntime: PipelineRuntime;
   private readonly executors: Partial<Record<RunMode, PipelineRuntime>>;
 
@@ -168,15 +169,19 @@ export class RuntimeManager {
     return { runs, eventsByRun, artifactsByRun };
   }
 
-  /**
-   * Runtime-managed artifact creation emits `artifact.created`, so successful
-   * appends invalidate analytics. Direct ArtifactStore writers must emit that
-   * event themselves until ArtifactStore supports subscriptions.
-   */
   public onAnalyticsChanged(listener: () => void): () => void {
     this.analyticsListeners.add(listener);
+    if (!this.artifactAnalyticsUnsubscribe && this.options.artifactStore.onChanged) {
+      this.artifactAnalyticsUnsubscribe = this.options.artifactStore.onChanged(() => {
+        this.notifyAnalyticsChanged();
+      });
+    }
     return () => {
       this.analyticsListeners.delete(listener);
+      if (this.analyticsListeners.size === 0) {
+        this.artifactAnalyticsUnsubscribe?.();
+        this.artifactAnalyticsUnsubscribe = undefined;
+      }
     };
   }
 
@@ -452,6 +457,11 @@ export class RuntimeManager {
   private async append(record: RunRecord, input: EventInput): Promise<RuntimeEvent> {
     record.summary.currentNodeId = input.nodeId;
     const event = await this.options.eventStore.append(record.summary.runId, input);
+    this.notifyAnalyticsChanged();
+    return event;
+  }
+
+  private notifyAnalyticsChanged(): void {
     for (const listener of this.analyticsListeners) {
       try {
         listener();
@@ -459,7 +469,6 @@ export class RuntimeManager {
         // Analytics observers must not change successful append semantics.
       }
     }
-    return event;
   }
 
   private requireRun(runId: string): RunRecord {

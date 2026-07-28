@@ -23,6 +23,60 @@ describe("summarizeUpstreamPayload", () => {
     expect(JSON.stringify(out)).not.toContain("private reasoning content");
     expect(out.reasoning).toBe("[redacted]");
   });
+
+  it("retains only explicit analytics identity fields when reasoning is redacted", () => {
+    const out = summarizeUpstreamPayload({
+      type: "tool_execution_end",
+      agentId: " agent-1 ",
+      skillId: " report-skill ",
+      invocationId: " invocation-1 ",
+      harness: " pi-harness ",
+      phase: "build",
+      phaseInvocationId: " phase-1 ",
+      nodeId: " node-1 ",
+      toolName: "must-not-become-attribution",
+      toolResult: {
+        isError: true,
+        content: [{
+          type: "thinking_delta",
+          delta: "private reasoning content"
+        }]
+      }
+    });
+
+    expect(out).toEqual({
+      agentId: "agent-1",
+      skillId: "report-skill",
+      invocationId: "invocation-1",
+      harness: "pi-harness",
+      phase: "build",
+      phaseInvocationId: "phase-1",
+      nodeId: "node-1",
+      isError: true,
+      reasoning: "[redacted]"
+    });
+    expect(JSON.stringify(out)).not.toContain("private reasoning content");
+    expect(out).not.toHaveProperty("toolName");
+
+    expect(summarizeUpstreamPayload({
+      type: "tool_execution_end",
+      skillId: "report-skill",
+      invocationId: "invocation-2",
+      result: {
+        isError: false,
+        content: [{
+          type: "reasoning_delta",
+          delta: "private result reasoning"
+        }]
+      }
+    })).toEqual({
+      skillId: "report-skill",
+      invocationId: "invocation-2",
+      isError: false,
+      reasoning: "[redacted]"
+    });
+  });
+
   it("extracts assistant text from PI message_update nested content blocks", () => {
     const event = {
       type: "message_update",
@@ -289,6 +343,48 @@ describe("summarizeAndPromote", () => {
       expect(listed).toHaveLength(1);
       const content = await store.read(listed[0].artifactId);
       expect(Buffer.from(content!).toString("utf8")).toBe(matrix);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates only explicitly supplied producer attribution to promoted artifacts", async () => {
+    const { dir, store } = await setupStore();
+    try {
+      const report = "# Report\n".padEnd(400, "\nverified");
+      const event = {
+        type: "tool_execution_end",
+        toolName: "bash",
+        toolResult: {
+          toolCallId: "c-producer",
+          content: [{ type: "text", text: JSON.stringify({ report }) }]
+        }
+      };
+
+      const out = await summarizeAndPromote(event, {
+        runId: "run_producer",
+        artifactStore: store,
+        toolName: "bash",
+        producer: {
+          skillId: "explicit-skill",
+          harness: "pi-harness",
+          phase: "build",
+          nodeId: "build-1"
+        }
+      });
+
+      expect((out.artifacts as Array<{ producer?: unknown }>)[0]?.producer).toEqual({
+        skillId: "explicit-skill",
+        harness: "pi-harness",
+        phase: "build",
+        nodeId: "build-1"
+      });
+      expect((await store.listByRun("run_producer"))[0]?.producer).toEqual({
+        skillId: "explicit-skill",
+        harness: "pi-harness",
+        phase: "build",
+        nodeId: "build-1"
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

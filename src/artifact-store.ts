@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ArtifactMetadata, ArtifactStore } from "./contracts.js";
+import type {
+  ArtifactMetadata,
+  ArtifactProducer,
+  ArtifactPutOptions,
+  ArtifactStore
+} from "./contracts.js";
 
 type StoredMetadata = ArtifactMetadata & { storagePath: string };
 
@@ -10,8 +15,30 @@ function safeName(name: string): string {
   return normalized || "artifact.bin";
 }
 
+function normalizeIdentifier(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizeProducer(producer: ArtifactProducer | undefined): ArtifactProducer | undefined {
+  if (!producer) return undefined;
+  const agentId = normalizeIdentifier(producer.agentId);
+  const skillId = normalizeIdentifier(producer.skillId);
+  const harness = normalizeIdentifier(producer.harness);
+  const nodeId = normalizeIdentifier(producer.nodeId);
+  const normalized: ArtifactProducer = {
+    ...(agentId ? { agentId } : {}),
+    ...(skillId ? { skillId } : {}),
+    ...(harness ? { harness } : {}),
+    ...(producer.phase ? { phase: producer.phase } : {}),
+    ...(nodeId ? { nodeId } : {})
+  };
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export class LocalArtifactStore implements ArtifactStore {
   private readonly metadata = new Map<string, StoredMetadata>();
+  private readonly listeners = new Set<(artifact: ArtifactMetadata) => void>();
 
   public constructor(private readonly rootDir: string) {}
 
@@ -24,26 +51,43 @@ export class LocalArtifactStore implements ArtifactStore {
     }
   }
 
-  public async put(runId: string, name: string, content: string | Uint8Array, contentType: string, kind: string): Promise<ArtifactMetadata> {
+  public async put(
+    runId: string,
+    name: string,
+    content: string | Uint8Array,
+    contentType: string,
+    kind: string,
+    options: ArtifactPutOptions = {}
+  ): Promise<ArtifactMetadata> {
     const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : Buffer.from(content);
     const artifactId = `artifact_${randomUUID()}`;
     const storedPath = join(this.rootDir, `${artifactId}-${safeName(name)}`);
+    const producer = normalizeProducer(options.producer);
     const metadata: StoredMetadata = {
       artifactId,
       runId,
       name: safeName(name),
-      kind,
+      kind: kind.trim(),
       uri: `artifact://${runId}/${artifactId}`,
       contentType,
       size: bytes.byteLength,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       createdAt: new Date().toISOString(),
+      ...(producer ? { producer } : {}),
       storagePath: storedPath
     };
     await writeFile(storedPath, bytes);
     await writeFile(join(this.rootDir, `${artifactId}.metadata.json`), JSON.stringify(metadata), "utf8");
     this.metadata.set(artifactId, metadata);
-    return this.publicMetadata(metadata);
+    const artifact = this.publicMetadata(metadata);
+    for (const listener of this.listeners) {
+      try {
+        listener(artifact);
+      } catch {
+        // Observers must not change successful artifact registration semantics.
+      }
+    }
+    return artifact;
   }
 
   public async get(artifactId: string): Promise<ArtifactMetadata | undefined> {
@@ -64,8 +108,24 @@ export class LocalArtifactStore implements ArtifactStore {
       .map(item => this.publicMetadata(item));
   }
 
+  public onChanged(listener: (artifact: ArtifactMetadata) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   private publicMetadata(item: StoredMetadata): ArtifactMetadata {
-    const { storagePath: _storagePath, ...publicItem } = item;
-    return publicItem;
+    const {
+      storagePath: _storagePath,
+      producer: storedProducer,
+      ...publicItem
+    } = item;
+    const producer = normalizeProducer(storedProducer);
+    return {
+      ...publicItem,
+      kind: publicItem.kind.trim(),
+      ...(producer ? { producer } : {})
+    };
   }
 }

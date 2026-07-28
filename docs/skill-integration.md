@@ -175,6 +175,12 @@ Emit `skill.started`, `skill.finished`, and `skill.failed` with both non-empty, 
 
 Events missing either identifier are not classified as skill lifecycle activity.
 
+The built-in OMP and Pi analytics mappers apply the same rule to their exact
+`omp.tool.started|finished` and `pi.tool.started|finished` event types. The
+prefixed payload must carry explicit `skillId` and `invocationId` fields.
+Generic `toolName` and `toolCallId` fields identify tools, not skills, and are
+never promoted into skill analytics.
+
 ### Harness lifecycle
 
 Emit the harness lifecycle explicitly for each applicable phase:
@@ -186,6 +192,13 @@ harness.evaluate.started  harness.evaluate.finished  harness.evaluate.failed
 ```
 
 These are the canonical `plan`, `build`, and `evaluate` analytics phases. The event `source` is used as the harness identity; prompt text is never used to derive it.
+
+OMP/Pi-prefixed agent lifecycle can participate only when its payload carries
+an explicit `harness`, an exact `plan|build|evaluate` `phase`, and a stable
+`phaseInvocationId` shared by the start and terminal events. Agent names,
+turns, messages, and generated node-name patterns are not used to infer a
+phase. If Pi emits both `agent_end` and `agent_settled` for the same explicit
+phase invocation, analytics counts one terminal lifecycle.
 
 ### Artifact producer attribution
 
@@ -202,6 +215,10 @@ producer?: {
 ```
 
 Artifacts without `producer` remain valid but are reported as unattributed.
+For built-in OMP/Pi deliverable promotion, the adapter forwards only explicit
+top-level `agentId`, `skillId`, `harness`, exact `phase`, and `nodeId` values.
+It never substitutes `toolName`, message text, or filenames for producer
+identity.
 
 ### Classification and API safety
 
@@ -218,7 +235,16 @@ interface ArtifactStore {
     name: string,
     content: string | Uint8Array,
     contentType: string,
-    kind: string
+    kind: string,
+    options?: {
+      producer?: {
+        agentId?: string;
+        skillId?: string;
+        harness?: string;
+        phase?: "plan" | "build" | "evaluate";
+        nodeId?: string;
+      };
+    }
   ): Promise<{
     artifactId: string;
     uri: string;
@@ -226,8 +252,25 @@ interface ArtifactStore {
     size: number;
     contentType: string;
   }>;
+  onChanged?(
+    listener: (artifact: ArtifactMetadata) => void
+  ): () => void;
 }
 ```
+
+The optional sixth argument is source-compatible with existing five-argument
+callers. `LocalArtifactStore` persists this attribution and continues to read
+legacy metadata without it. `summarizeAndPromote()` accepts the same explicit
+producer object; it does not derive producer identity from a tool name or
+artifact filename. The optional `onChanged` hook lets analytics invalidate
+cached dimensions and overviews after a successful direct registration;
+stores that do not implement it remain source-compatible and runtime event
+appends still invalidate the cache.
+
+Reasoning redaction retains only the explicit lifecycle identifiers required
+above plus the boolean `isError` state. Reasoning content and unrelated fields
+remain excluded, so redaction cannot silently break terminal correlation or
+expose raw payloads through analytics.
 
 `kind` is an open string. The local `TestPipelineRuntime` uses a few example kinds (`requirements`, `design_gaps`, `visual_table`, `testcases`, `quality_report`, `checkpoint`). The Dashboard renders `kind` generically; the recommended kinds above are conventions, not requirements.
 

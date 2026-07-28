@@ -4,7 +4,12 @@ import { LocalArtifactStore } from "./artifact-store.js";
 import { JsonlEventStore } from "./event-store.js";
 import { buildApp } from "./api.js";
 import { RuntimeManager } from "./runtime.js";
-import { OmpRpcAdapter, PiRpcAdapter, type UpstreamAdapterId } from "./upstream/index.js";
+import {
+  OmpRpcAdapter,
+  PiRpcAdapter,
+  UPSTREAM_ANALYTICS_MAPPERS,
+  type UpstreamAdapterId
+} from "./upstream/index.js";
 import { buildProviderFromEnv } from "./llm/index.js";
 import { OracleAdvisor } from "./oracle/index.js";
 import type { PipelineRuntime, RunMode } from "./contracts.js";
@@ -39,7 +44,8 @@ for (const mode of Object.keys(executors) as RunMode[]) {
 const manager = new RuntimeManager({ eventStore, artifactStore, inputRoot, executors });
 await manager.initialize();
 const analytics = new AnalyticsService({
-  load: () => manager.analyticsSnapshot()
+  load: () => manager.analyticsSnapshot(),
+  mappers: UPSTREAM_ANALYTICS_MAPPERS
 });
 
 const provider = buildProviderFromEnv();

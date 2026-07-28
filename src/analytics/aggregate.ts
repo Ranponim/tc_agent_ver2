@@ -1,5 +1,6 @@
 import type {
   ArtifactMetadata,
+  ArtifactProducer,
   RunSummary,
   RuntimeEvent
 } from "../contracts.js";
@@ -94,13 +95,13 @@ function compareText(left: string, right: string): number {
 }
 
 function compareEvents(left: RuntimeEvent, right: RuntimeEvent): number {
-  return compareText(left.occurredAt, right.occurredAt)
-    || left.sequence - right.sequence
+  return left.sequence - right.sequence
     || compareText(left.eventId, right.eventId);
 }
 
 function compareActivities(left: CanonicalActivity, right: CanonicalActivity): number {
-  return compareText(left.occurredAt, right.occurredAt)
+  return compareText(left.runId, right.runId)
+    || (left.sequence ?? Number.MAX_SAFE_INTEGER) - (right.sequence ?? Number.MAX_SAFE_INTEGER)
     || compareText(left.eventId, right.eventId);
 }
 
@@ -108,6 +109,36 @@ function compareArtifacts(left: ArtifactMetadata, right: ArtifactMetadata): numb
   return compareText(left.artifactId, right.artifactId)
     || compareText(left.createdAt, right.createdAt)
     || compareText(left.runId, right.runId);
+}
+
+function trimmedIdentifier(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizeProducer(producer: ArtifactProducer | undefined): ArtifactProducer | undefined {
+  if (!producer) return undefined;
+  const agentId = trimmedIdentifier(producer.agentId);
+  const skillId = trimmedIdentifier(producer.skillId);
+  const harness = trimmedIdentifier(producer.harness);
+  const nodeId = trimmedIdentifier(producer.nodeId);
+  const normalized: ArtifactProducer = {
+    ...(agentId ? { agentId } : {}),
+    ...(skillId ? { skillId } : {}),
+    ...(harness ? { harness } : {}),
+    ...(producer.phase ? { phase: producer.phase } : {}),
+    ...(nodeId ? { nodeId } : {})
+  };
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+function normalizeArtifact(artifact: ArtifactMetadata): ArtifactMetadata {
+  const producer = normalizeProducer(artifact.producer);
+  return {
+    ...artifact,
+    kind: artifact.kind.trim(),
+    ...(producer ? { producer } : { producer: undefined })
+  };
 }
 
 function canonicalRunData(
@@ -135,6 +166,7 @@ function canonicalRunData(
   const artifacts = dedupeBy(
     [...(snapshot.artifactsByRun.get(runId) ?? [])]
       .filter((value) => value.runId === runId)
+      .map(normalizeArtifact)
       .sort(compareArtifacts),
     (value) => value.artifactId
   );
@@ -149,9 +181,15 @@ function canonicalRunData(
 function matchesContentFilters(data: CanonicalRunData, filters: AnalyticsFilters): boolean {
   const skillMatches = filters.skills.length === 0 || data.activities.some(
     (activity) => activity.kind === "skill" && filters.skills.includes(activity.skillId)
+  ) || data.artifacts.some(
+    (artifact) => artifact.producer?.skillId !== undefined
+      && filters.skills.includes(artifact.producer.skillId)
   );
   const harnessMatches = filters.harnesses.length === 0 || data.activities.some(
     (activity) => activity.kind === "harness" && filters.harnesses.includes(activity.harness)
+  ) || data.artifacts.some(
+    (artifact) => artifact.producer?.harness !== undefined
+      && filters.harnesses.includes(artifact.producer.harness)
   );
   const artifactMatches = filters.artifactKinds.length === 0 || data.artifacts.some(
     (artifact) => filters.artifactKinds.includes(artifact.kind)
@@ -195,6 +233,7 @@ function aggregateHarnessPhases(
   const attempts = new Map<string, {
     startedAt?: string;
     metricKey?: string;
+    terminalSeen?: boolean;
   }>();
 
   const metricFor = (activity: CanonicalHarnessActivity) => {
@@ -214,17 +253,24 @@ function aggregateHarnessPhases(
   for (const activity of activities) {
     if (activity.kind !== "harness") continue;
     const { key: metricKey, metric } = metricFor(activity);
-    const attemptKey = `${activity.runId}\u0000${activity.nodeId}\u0000${activity.phase}`;
+    const attemptKey = [
+      activity.runId,
+      activity.harness,
+      activity.nodeId,
+      activity.phase
+    ].join("\u0000");
     const attempt = attempts.get(attemptKey) ?? {};
 
     if (activity.lifecycle === "started") {
       metric.started += 1;
       attempt.startedAt = activity.occurredAt;
       attempt.metricKey = metricKey;
+      attempt.terminalSeen = false;
       attempts.set(attemptKey, attempt);
       continue;
     }
 
+    if (attempt.terminalSeen) continue;
     metric[activity.lifecycle] += 1;
     if (attempt.startedAt) {
       const duration = durationBetween(attempt.startedAt, activity.occurredAt);
@@ -232,6 +278,7 @@ function aggregateHarnessPhases(
     }
     attempt.startedAt = undefined;
     attempt.metricKey = undefined;
+    attempt.terminalSeen = true;
     attempts.set(attemptKey, attempt);
   }
 
@@ -315,8 +362,7 @@ function aggregateSkills(
   }
   for (const artifact of artifacts) {
     if (artifact.producer?.skillId) {
-      const metric = metrics.get(artifact.producer.skillId);
-      if (metric) metric.artifacts += 1;
+      metricFor(artifact.producer.skillId).artifacts += 1;
     }
   }
 
@@ -339,6 +385,7 @@ function aggregateSkills(
 function aggregateArtifacts(artifacts: ArtifactMetadata[]): AnalyticsOverview["artifacts"] {
   const metrics = new Map<string, { kind: string; count: number; totalSize: number }>();
   for (const artifact of artifacts) {
+    if (!artifact.kind) continue;
     const metric = metrics.get(artifact.kind) ?? {
       kind: artifact.kind,
       count: 0,
@@ -360,20 +407,23 @@ function aggregateApprovals(
   const grouped = new Map<string, CanonicalApprovalActivity[]>();
   for (const activity of activities) {
     if (activity.kind !== "approval") continue;
-    const values = grouped.get(activity.approvalId) ?? [];
+    const groupKey = `${activity.runId}\u0000${activity.approvalId}`;
+    const values = grouped.get(groupKey) ?? [];
     values.push(activity);
-    grouped.set(activity.approvalId, values);
+    grouped.set(groupKey, values);
   }
 
   let requested = 0;
   let approved = 0;
   let modified = 0;
   let rejected = 0;
+  let correlatedDecisions = 0;
   const durations: number[] = [];
 
   for (const values of grouped.values()) {
     values.sort(compareActivities);
-    const request = values.find((activity) => activity.lifecycle === "requested");
+    const requestIndex = values.findIndex((activity) => activity.lifecycle === "requested");
+    const request = requestIndex >= 0 ? values[requestIndex] : undefined;
     const decision = values.find((activity) => activity.lifecycle !== "requested");
     if (request) requested += 1;
     if (!decision) continue;
@@ -382,8 +432,14 @@ function aggregateApprovals(
     if (decision.lifecycle === "modified") modified += 1;
     if (decision.lifecycle === "rejected") rejected += 1;
     if (request) {
-      const duration = durationBetween(request.occurredAt, decision.occurredAt);
-      if (duration !== undefined) durations.push(duration);
+      const correlatedDecision = values
+        .slice(requestIndex + 1)
+        .find((activity) => activity.lifecycle !== "requested");
+      if (correlatedDecision) {
+        correlatedDecisions += 1;
+        const duration = durationBetween(request.occurredAt, correlatedDecision.occurredAt);
+        if (duration !== undefined) durations.push(duration);
+      }
     }
   }
 
@@ -394,7 +450,7 @@ function aggregateApprovals(
       approved,
       modified,
       rejected,
-      decisionRate: ratio(decisions, requested),
+      decisionRate: ratio(correlatedDecisions, requested),
       medianDecisionMs: median(durations)
     },
     approvalRate: ratio(approved + modified, decisions)
@@ -476,6 +532,25 @@ export function aggregateAnalytics(
     selectedData.flatMap((data) => data.artifacts).sort(compareArtifacts),
     (artifact) => artifact.artifactId
   );
+  const skillActivities = filters.skills.length === 0
+    ? activities
+    : activities.filter((activity) =>
+        activity.kind !== "skill" || filters.skills.includes(activity.skillId)
+      );
+  const harnessActivities = filters.harnesses.length === 0
+    ? activities
+    : activities.filter((activity) =>
+        activity.kind !== "harness" || filters.harnesses.includes(activity.harness)
+      );
+  const metricArtifacts = filters.artifactKinds.length === 0
+    ? artifacts
+    : artifacts.filter((artifact) => filters.artifactKinds.includes(artifact.kind));
+  const skillArtifacts = filters.skills.length === 0
+    ? metricArtifacts
+    : metricArtifacts.filter((artifact) =>
+        artifact.producer?.skillId !== undefined
+        && filters.skills.includes(artifact.producer.skillId)
+      );
 
   const terminalRuns = runs.filter((run) => TERMINAL_RUN_STATUSES.has(run.status));
   const completedRuns = terminalRuns.filter((run) => run.status === "completed").length;
@@ -484,18 +559,19 @@ export function aggregateAnalytics(
     const duration = durationBetween(run.startedAt, run.finishedAt);
     return duration === undefined ? [] : [duration];
   });
-  const harnessPhases = aggregateHarnessPhases(activities);
-  const skills = aggregateSkills(activities, artifacts);
+  const harnessPhases = aggregateHarnessPhases(harnessActivities);
+  const cohortSkills = aggregateSkills(activities, artifacts);
+  const skills = aggregateSkills(skillActivities, skillArtifacts);
   const approvals = aggregateApprovals(activities);
   const phaseRuns = new Map<CanonicalHarnessActivity["phase"], Set<string>>([
     ["plan", new Set()],
     ["build", new Set()],
     ["evaluate", new Set()]
   ]);
-  for (const activity of activities) {
+  for (const activity of harnessActivities) {
     if (activity.kind === "harness") phaseRuns.get(activity.phase)?.add(activity.runId);
   }
-  const artifactRuns = new Set(artifacts.map((artifact) => artifact.runId));
+  const artifactRuns = new Set(metricArtifacts.map((artifact) => artifact.runId));
   const unclassifiedEventCount = new Set(
     selectedData.flatMap((data) => data.unclassifiedEventIds)
   ).size;
@@ -524,7 +600,7 @@ export function aggregateAnalytics(
       runs: runs.length,
       successRate: ratio(completedRuns, terminalRuns.length),
       medianDurationMs: median(runDurations),
-      skillCalls: skills.callCount,
+      skillCalls: cohortSkills.callCount,
       artifacts: artifacts.length,
       approvalRate: approvals.approvalRate
     },
@@ -537,7 +613,7 @@ export function aggregateAnalytics(
     ],
     harnessPhases,
     skills: skills.metrics,
-    artifacts: aggregateArtifacts(artifacts),
+    artifacts: aggregateArtifacts(metricArtifacts),
     approvals: approvals.metrics,
     quality: {
       unclassifiedEventCount,
@@ -571,15 +647,27 @@ export function collectAnalyticsDimensions(
     .sort(compareText);
 
   return {
-    skills: uniqueSorted(activities.flatMap((activity) =>
-      activity.kind === "skill" ? [activity.skillId] : []
-    )),
-    harnesses: uniqueSorted(activities.flatMap((activity) =>
-      activity.kind === "harness" ? [activity.harness] : []
-    )),
+    skills: uniqueSorted([
+      ...activities.flatMap((activity) =>
+        activity.kind === "skill" ? [activity.skillId] : []
+      ),
+      ...artifacts.flatMap((artifact) =>
+        artifact.producer?.skillId ? [artifact.producer.skillId] : []
+      )
+    ]),
+    harnesses: uniqueSorted([
+      ...activities.flatMap((activity) =>
+        activity.kind === "harness" ? [activity.harness] : []
+      ),
+      ...artifacts.flatMap((artifact) =>
+        artifact.producer?.harness ? [artifact.producer.harness] : []
+      )
+    ]),
     modes: [...new Set(runs.map((run) => run.mode))].sort(compareText),
     statuses: [...new Set(runs.map((run) => run.status))].sort(compareText),
-    artifactKinds: uniqueSorted(artifacts.map((artifact) => artifact.kind)),
+    artifactKinds: uniqueSorted(
+      artifacts.map((artifact) => artifact.kind).filter(Boolean)
+    ),
     range: {
       ...(starts[0] ? { earliest: starts[0] } : {}),
       ...(starts.at(-1) ? { latest: starts.at(-1) } : {})

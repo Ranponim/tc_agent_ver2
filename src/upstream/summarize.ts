@@ -29,7 +29,11 @@
  *   surfaced on the run summary view.
  */
 
-import type { ArtifactMetadata, ArtifactStore } from "../contracts.js";
+import type {
+  ArtifactMetadata,
+  ArtifactProducer,
+  ArtifactStore
+} from "../contracts.js";
 
 const MAX_FIELD = 500;
 const MAX_TEXT = 20000;
@@ -38,9 +42,22 @@ const EXCLUDED_KEYS = new Set(["entries", "toolCalls"]);
 
 const DELIVERABLE_FIELDS = ["matrix", "markdown", "report", "output", "document"] as const;
 const MIN_DELIVERABLE_LENGTH = 200;
+const ANALYTICS_IDENTITY_FIELDS = [
+  "agentId",
+  "skillId",
+  "invocationId",
+  "harness",
+  "phaseInvocationId",
+  "nodeId"
+] as const;
 
 export function summarizeUpstreamPayload(event: Record<string, unknown>): Record<string, unknown> {
-  if (containsReasoningSignal(event)) return { reasoning: "[redacted]" };
+  if (containsReasoningSignal(event)) {
+    return {
+      ...explicitAnalyticsFields(event),
+      reasoning: "[redacted]"
+    };
+  }
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(event)) {
     if (key === "type") continue;
@@ -52,6 +69,33 @@ export function summarizeUpstreamPayload(event: Record<string, unknown>): Record
     extract(key, value, out);
   }
   return out;
+}
+
+function explicitAnalyticsFields(
+  event: Record<string, unknown>
+): Record<string, string | boolean> {
+  const fields: Record<string, string | boolean> = {};
+  for (const key of ANALYTICS_IDENTITY_FIELDS) {
+    const value = event[key];
+    if (typeof value === "string" && value.trim()) {
+      fields[key] = cap(value.trim(), MAX_FIELD);
+    }
+  }
+  if (event.phase === "plan" || event.phase === "build" || event.phase === "evaluate") {
+    fields.phase = event.phase;
+  }
+  const errorSources = [
+    event,
+    isPlainObject(event.toolResult) ? event.toolResult : undefined,
+    isPlainObject(event.result) ? event.result : undefined
+  ];
+  for (const source of errorSources) {
+    if (source && typeof source.isError === "boolean") {
+      fields.isError = source.isError;
+      break;
+    }
+  }
+  return fields;
 }
 
 function extract(key: string, value: unknown, out: Record<string, unknown>): void {
@@ -310,6 +354,7 @@ export interface SummarizeAndPromoteOptions {
   runId: string;
   artifactStore?: ArtifactStore;
   toolName?: string;
+  producer?: ArtifactProducer;
 }
 
 /**
@@ -362,7 +407,8 @@ async function promoteDeliverables(
         `${toolName}-${field}-${Date.now()}.md`,
         value,
         "text/markdown;charset=utf-8",
-        "skill-output"
+        "skill-output",
+        options.producer ? { producer: options.producer } : undefined
       );
       artifacts.push(artifact);
     } catch (error) {

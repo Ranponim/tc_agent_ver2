@@ -2,6 +2,8 @@ import { z } from "zod";
 import { runModeSchema, runStatusSchema } from "../contracts.js";
 import type { AnalyticsFilters } from "./types.js";
 
+export const DEFAULT_ANALYTICS_CACHE_TTL_MS = 30_000;
+
 const asArray = (value: unknown): unknown =>
   typeof value === "string" ? [value] : value;
 
@@ -41,7 +43,10 @@ export function parseAnalyticsQuery(
   now = new Date()
 ): AnalyticsFilters {
   const parsed = querySchema.parse(query);
-  const to = parsed.to ?? now.toISOString();
+  const to = parsed.to ?? new Date(
+    Math.ceil(now.getTime() / DEFAULT_ANALYTICS_CACHE_TTL_MS)
+      * DEFAULT_ANALYTICS_CACHE_TTL_MS
+  ).toISOString();
   const from = parsed.from
     ? parsed.from
     : new Date(new Date(to).getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();

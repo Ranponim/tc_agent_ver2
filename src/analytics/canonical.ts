@@ -5,6 +5,7 @@ interface CanonicalActivityBase {
   runId: string;
   nodeId: string;
   occurredAt: string;
+  sequence?: number;
 }
 
 export interface CanonicalHarnessActivity extends CanonicalActivityBase {
@@ -64,14 +65,15 @@ function activityBase(event: RuntimeEvent): CanonicalActivityBase {
     eventId: event.eventId,
     runId: event.runId,
     nodeId: event.nodeId,
-    occurredAt: event.occurredAt
+    occurredAt: event.occurredAt,
+    sequence: event.sequence
   };
 }
 
 function payloadString(payload: unknown, key: string): string | undefined {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
   const value = (payload as Record<string, unknown>)[key];
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 function hasType(types: object, type: string): boolean {
@@ -87,7 +89,9 @@ function mapNativeActivity(event: RuntimeEvent): CanonicalActivity | undefined {
     ? HARNESS_TYPES[event.type as keyof typeof HARNESS_TYPES]
     : undefined;
   if (harness) {
-    return { ...activityBase(event), kind: "harness", harness: event.source, phase: harness[0], lifecycle: harness[1] };
+    const harnessId = event.source.trim();
+    if (!harnessId) return undefined;
+    return { ...activityBase(event), kind: "harness", harness: harnessId, phase: harness[0], lifecycle: harness[1] };
   }
 
   const skillLifecycle = hasType(SKILL_TYPES, event.type)
@@ -112,6 +116,29 @@ function mapNativeActivity(event: RuntimeEvent): CanonicalActivity | undefined {
   return undefined;
 }
 
+function normalizeMappedActivity(
+  activity: CanonicalActivity,
+  event: RuntimeEvent
+): CanonicalActivity | undefined {
+  const nodeId = activity.nodeId.trim();
+  if (!nodeId) return undefined;
+  const eventBase = activityBase(event);
+  const base = { ...eventBase, nodeId };
+  if (activity.kind === "harness") {
+    const harness = activity.harness.trim();
+    return harness ? { ...activity, ...base, harness } : undefined;
+  }
+  if (activity.kind === "skill") {
+    const skillId = activity.skillId.trim();
+    const invocationId = activity.invocationId.trim();
+    return skillId && invocationId
+      ? { ...activity, ...base, skillId, invocationId }
+      : undefined;
+  }
+  const approvalId = activity.approvalId.trim();
+  return approvalId ? { ...activity, ...base, approvalId } : undefined;
+}
+
 export function mapCanonicalActivity(
   event: RuntimeEvent,
   upstreamMappers: readonly RuntimeAnalyticsMapper[] = []
@@ -121,7 +148,7 @@ export function mapCanonicalActivity(
 
   for (const mapper of upstreamMappers) {
     const activity = mapper(event);
-    if (activity) return activity;
+    if (activity) return normalizeMappedActivity(activity, event);
   }
 
   return undefined;
