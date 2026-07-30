@@ -6,7 +6,7 @@ import { summarizeAndPromote, summarizeUpstreamPayload } from "../src/upstream/s
 import { LocalArtifactStore } from "../src/artifact-store.js";
 
 describe("summarizeUpstreamPayload", () => {
-  it("redacts nested OMP reasoning deltas instead of publishing their content", () => {
+  it("preserves nested OMP reasoning deltas for debugging", () => {
     const out = summarizeUpstreamPayload({
       type: "message_update",
       assistantMessageEvent: {
@@ -20,8 +20,11 @@ describe("summarizeUpstreamPayload", () => {
       }
     });
 
-    expect(JSON.stringify(out)).not.toContain("private reasoning content");
-    expect(out.reasoning).toBe("[redacted]");
+    expect(out).toMatchObject({
+      type: "thinking_delta",
+      delta: "private reasoning content",
+      contentIndex: 0
+    });
   });
   it("extracts assistant text from PI message_update nested content blocks", () => {
     const event = {
@@ -121,14 +124,16 @@ describe("summarizeUpstreamPayload", () => {
     expect(out).toMatchObject({ cwd: "/tmp", sessionId: "abc" });
   });
 
-  it("redacts thinking/secret fields", () => {
+  it("preserves thinking fields while continuing to redact credentials", () => {
     const event = {
       type: "message_update",
-      thinking: "user-secret prompt here",
+      thinking: "inspect sk-debugsecret123 before continuing",
+      secret: "never publish this field",
       message: { role: "assistant", content: [{ type: "text", text: "ok" }] }
     };
     const out = summarizeUpstreamPayload(event);
-    expect(out.thinking).toBe("[redacted]");
+    expect(out.thinking).toBe("inspect [redacted] before continuing");
+    expect(out.secret).toBe("[redacted]");
     expect(out.text).toBe("ok");
   });
 
@@ -183,7 +188,7 @@ describe("summarizeUpstreamPayload", () => {
     expect(out.toolResultCount).toBe(3);
   });
 
-  it("removes embedded <think> blocks while preserving assistant text", () => {
+  it("extracts embedded <think> blocks while preserving assistant text", () => {
     const raw = "<think>The user asked for 3 colors.\n\nSimple list task.</think>\n\nred, green, blue";
     const event = {
       type: "message_end",
@@ -195,13 +200,12 @@ describe("summarizeUpstreamPayload", () => {
     };
     const out = summarizeUpstreamPayload(event);
     expect(out.text).toBe("red, green, blue");
-    expect(out.reasoning).toBe("[redacted]");
-    expect(JSON.stringify(out)).not.toContain("The user asked for 3 colors.");
+    expect(out.reasoning).toBe("The user asked for 3 colors.\n\nSimple list task.");
     expect(out.text).not.toContain("<think>");
     expect(out.text).not.toContain("</think>");
   });
 
-  it("redacts a message entirely inside a <think> block", () => {
+  it("preserves a message entirely inside a <think> block", () => {
     const event = {
       type: "message_update",
       message: {
@@ -211,10 +215,10 @@ describe("summarizeUpstreamPayload", () => {
     };
     const out = summarizeUpstreamPayload(event);
     expect(out.text).toBeUndefined();
-    expect(out.reasoning).toBe("[redacted]");
+    expect(out.reasoning).toBe("just thinking, no answer yet");
   });
 
-  it("redacts multiple think blocks", () => {
+  it("preserves multiple think blocks", () => {
     const raw = "<think>plan A</think>after A<think>plan B</think>after B";
     const event = {
       type: "message_end",
@@ -222,8 +226,7 @@ describe("summarizeUpstreamPayload", () => {
     };
     const out = summarizeUpstreamPayload(event);
     expect(out.text).toBe("after Aafter B");
-    expect(out.reasoning).toBe("[redacted]");
-    expect(JSON.stringify(out)).not.toContain("plan A");
+    expect(out.reasoning).toBe("plan A\n\nplan B");
   });
 
   it("preserves separators inside the raw text between think blocks", () => {
@@ -234,11 +237,10 @@ describe("summarizeUpstreamPayload", () => {
     };
     const out = summarizeUpstreamPayload(event);
     expect(out.text).toBe("after A\n\n\n\nafter B");
-    expect(out.reasoning).toBe("[redacted]");
-    expect(JSON.stringify(out)).not.toContain("plan B");
+    expect(out.reasoning).toBe("plan A\n\nplan B");
   });
 
-  it("redacts thinking from agent_end messages array", () => {
+  it("preserves thinking from agent_end messages array", () => {
     const event = {
       type: "agent_end",
       messages: [
@@ -252,8 +254,7 @@ describe("summarizeUpstreamPayload", () => {
     const out = summarizeUpstreamPayload(event);
     expect(out.role).toBe("assistant");
     expect(out.text).toBe("red, blue");
-    expect(out.reasoning).toBe("[redacted]");
-    expect(JSON.stringify(out)).not.toContain("trivial list");
+    expect(out.reasoning).toBe("trivial list");
     expect(out.messageCount).toBe(2);
   });
 });

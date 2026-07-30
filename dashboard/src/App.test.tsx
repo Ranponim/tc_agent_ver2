@@ -176,18 +176,21 @@ describe("Runtime Observatory", () => {
     api.getRun.mockResolvedValue(run);
     api.getEvents.mockResolvedValue([
       runtimeEvent("evt_message_1", 1, "cline.message.delta", { delta: "Hel" }, "cline-message"),
-      runtimeEvent("evt_thinking_redacted", 2, "cline.thinking.finished", {
+      runtimeEvent("evt_thinking_visible", 2, "cline.thinking.finished", {
+        content: "Inspect the execution state"
+      }, "cline-thinking"),
+      runtimeEvent("evt_thinking_redacted", 3, "cline.thinking.finished", {
         reasoning: "[redacted]"
-      }, "cline-thinking", "redacted"),
-      runtimeEvent("evt_tool_started", 3, "cline.tool.started", {
+      }, "cline-thinking-redacted", "redacted"),
+      runtimeEvent("evt_tool_started", 4, "cline.tool.started", {
         toolName: "read_file",
         input: { path: "README.md" }
       }, "cline-tool"),
-      runtimeEvent("evt_tool_finished", 4, "cline.tool.finished", {
+      runtimeEvent("evt_tool_finished", 5, "cline.tool.finished", {
         output: "contents",
         durationMs: 7
       }, "cline-tool"),
-      runtimeEvent("evt_finished", 5, "run.finished", {
+      runtimeEvent("evt_finished", 6, "run.finished", {
         finalAnswer: "Finished result"
       }, "run")
     ]);
@@ -201,6 +204,7 @@ describe("Runtime Observatory", () => {
     expect(liveOutput.previousElementSibling).toHaveClass("graph-panel");
     expect(within(liveOutput).getAllByRole("article", { name: "Message" })).toHaveLength(1);
     expect(within(liveOutput).getByText("Hel")).toBeInTheDocument();
+    expect(within(liveOutput).getByText("Inspect the execution state")).toBeInTheDocument();
     expect(within(liveOutput).queryByText("[redacted]")).not.toBeInTheDocument();
     expect(within(liveOutput).getByText("read_file")).toBeInTheDocument();
     expect(within(liveOutput).getByText("Finished result")).toBeInTheDocument();

@@ -89,7 +89,11 @@ describe("normalizeClineEvent", () => {
         }
       },
       type: "cline.thinking.delta",
-      payload: { reasoning: "[redacted]" }
+      payload: {
+        type: "reasoning_delta",
+        delta: "private chain of thought",
+        accumulated: "private chain of thought"
+      }
     },
     {
       name: "reasoning end",
@@ -102,7 +106,7 @@ describe("normalizeClineEvent", () => {
         }
       },
       type: "cline.thinking.finished",
-      payload: { reasoning: "[redacted]" }
+      payload: { type: "reasoning_end", content: "private completed thought" }
     },
     {
       name: "message delta",
@@ -209,8 +213,6 @@ describe("normalizeClineEvent", () => {
 
     expect(normalized).toMatchObject({ type, payload });
     expect(JSON.stringify(normalized)).not.toContain("secret");
-    expect(JSON.stringify(normalized)).not.toContain("private chain of thought");
-    expect(JSON.stringify(normalized)).not.toContain("private completed thought");
   });
 
   it("ignores unknown outer and nested event discriminators", () => {

@@ -41,13 +41,16 @@ const DELIVERABLE_FIELDS = ["matrix", "markdown", "report", "output", "document"
 const MIN_DELIVERABLE_LENGTH = 200;
 
 export function summarizeUpstreamPayload(event: Record<string, unknown>): Record<string, unknown> {
-  if (containsReasoningSignal(event)) return { reasoning: "[redacted]" };
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(event)) {
     if (key === "type") continue;
     if (EXCLUDED_KEYS.has(key)) continue;
-    if (key.toLowerCase().includes("thinking") || key.toLowerCase().includes("secret")) {
+    if (key.toLowerCase().includes("secret")) {
       out[key] = "[redacted]";
+      continue;
+    }
+    if ((key.toLowerCase().includes("thinking") || key.toLowerCase().includes("reasoning")) && typeof value === "string") {
+      out[key] = sanitizeReasoning(value, MAX_TEXT);
       continue;
     }
     extract(key, value, out);
@@ -64,14 +67,29 @@ function preserveExactStreamContent(
     ? event.assistantMessageEvent
     : event;
   const type = nested.type;
-  if (type !== "text_delta" && type !== "text_end") return;
-  const field = type === "text_delta" ? "delta" : "content";
+  if (
+    type !== "text_delta"
+    && type !== "text_end"
+    && type !== "thinking_delta"
+    && type !== "thinking_end"
+    && type !== "reasoning_delta"
+    && type !== "reasoning_end"
+  ) return;
+  const field = type.endsWith("_delta") ? "delta" : "content";
   const value = nested[field];
   if (typeof value !== "string") return;
-  const split = splitThinkBlocks(value);
   out.type = type;
+  if (type.startsWith("thinking_") || type.startsWith("reasoning_")) {
+    out[field] = sanitizeReasoning(value, MAX_TEXT);
+    if (typeof nested.accumulated === "string") {
+      out.accumulated = sanitizeReasoning(nested.accumulated, MAX_TEXT);
+    }
+    if (typeof nested.contentIndex === "number") out.contentIndex = nested.contentIndex;
+    return;
+  }
+  const split = splitThinkBlocks(value);
   out[field] = redactCredentialString(split.text);
-  if (split.thinking) out.reasoning = "[redacted]";
+  if (split.thinking) out.reasoning = sanitizeReasoning(split.thinking, MAX_TEXT);
 }
 
 function extract(key: string, value: unknown, out: Record<string, unknown>): void {
@@ -130,7 +148,7 @@ function extractArray(key: string, value: unknown[], out: Record<string, unknown
   if (key === "content" || key === "text") {
     const joined = joinExtracted(value.map(extractText));
     if (joined.text) out.text = trimEnds(cap(joined.text, MAX_TEXT));
-    if (joined.thinking) out.reasoning = "[redacted]";
+    if (joined.thinking) out.reasoning = sanitizeReasoning(joined.thinking, MAX_TEXT);
     return;
   }
   if (key === "messages") {
@@ -167,11 +185,11 @@ function extractMessage(message: Record<string, unknown>, out: Record<string, un
       if (Array.isArray(value)) {
         const joined = joinExtracted(value.map(extractText));
         if (joined.text) out.text = trimEnds(cap(joined.text, MAX_TEXT));
-        if (joined.thinking) out.reasoning = "[redacted]";
+        if (joined.thinking) out.reasoning = sanitizeReasoning(joined.thinking, MAX_TEXT);
       } else if (typeof value === "string") {
         const split = splitThinkBlocks(value);
         if (split.text) out.text = trimEnds(cap(split.text, MAX_TEXT));
-        if (split.thinking) out.reasoning = "[redacted]";
+        if (split.thinking) out.reasoning = sanitizeReasoning(split.thinking, MAX_TEXT);
       }
       continue;
     }
@@ -226,11 +244,11 @@ function extractToolResult(result: Record<string, unknown>, out: Record<string, 
       if (Array.isArray(value)) {
         const joined = joinExtracted(value.map(extractText));
         if (joined.text) out.resultText = cap(joined.text, MAX_TEXT);
-        if (joined.thinking) out.reasoning = "[redacted]";
+        if (joined.thinking) out.reasoning = sanitizeReasoning(joined.thinking, MAX_TEXT);
       } else if (typeof value === "string") {
         const split = splitThinkBlocks(value);
         if (split.text) out.resultText = cap(split.text, MAX_TEXT);
-        if (split.thinking) out.reasoning = "[redacted]";
+        if (split.thinking) out.reasoning = sanitizeReasoning(split.thinking, MAX_TEXT);
       }
       continue;
     }
@@ -304,6 +322,10 @@ function cap(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
+function sanitizeReasoning(value: string, max: number): string {
+  return cap(redactCredentialString(value), max);
+}
+
 function trimEnds(value: string): string {
   return value.replace(/^\s+|\s+$/g, "");
 }
@@ -314,16 +336,6 @@ function isPrimitive(value: unknown): boolean {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function containsReasoningSignal(value: unknown, depth = 0): boolean {
-  if (depth > 5 || value === null || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some(item => containsReasoningSignal(item, depth + 1));
-  const record = value as Record<string, unknown>;
-  if (typeof record.type === "string" && (record.type.startsWith("thinking_") || record.type.startsWith("reasoning_"))) {
-    return true;
-  }
-  return Object.values(record).some(item => containsReasoningSignal(item, depth + 1));
 }
 
 export interface SummarizeAndPromoteOptions {
