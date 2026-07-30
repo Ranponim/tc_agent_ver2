@@ -135,13 +135,19 @@ describe("OmpRpcAdapter", () => {
       .toMatchObject({ type: "steer", message: "REJECTED: cancelled by operator" });
   });
 
-  it("filters hub wait updates and redacted-only summarized events", () => {
+  it("filters hub wait updates while preserving summarized reasoning events", () => {
     expect(normalizeOmpEvent({ type: "tool_execution_update", toolName: "hub", op: "wait" }, "node_x")).toBeUndefined();
     expect(normalizeOmpEvent({
       type: "message_update",
       message: { content: [{ type: "thinking_delta", text: "private reasoning" }] }
-    }, "node_x")).toBeUndefined();
-    expect(normalizeOmpEvent({ type: "message_update", thinking: "private reasoning" }, "node_x")).toBeUndefined();
+    }, "node_x")).toMatchObject({
+      type: "omp.message.updated",
+      payload: { reasoning: "private reasoning" }
+    });
+    expect(normalizeOmpEvent({ type: "message_update", thinking: "private reasoning" }, "node_x")).toMatchObject({
+      type: "omp.message.updated",
+      payload: { thinking: "private reasoning" }
+    });
   });
 
   it("passes its configured cwd to the OMP transport", async () => {

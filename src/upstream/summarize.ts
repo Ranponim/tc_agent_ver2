@@ -290,6 +290,12 @@ function extractText(block: unknown): { text: string; thinking: string } {
   if (typeof obj.text === "string") raw = obj.text;
   else if (typeof obj.content === "string") raw = obj.content;
   if (!raw) return empty;
+  if (
+    typeof obj.type === "string"
+    && (obj.type.startsWith("thinking") || obj.type.startsWith("reasoning"))
+  ) {
+    return { text: "", thinking: raw };
+  }
   return splitThinkBlocks(raw);
 }
 
