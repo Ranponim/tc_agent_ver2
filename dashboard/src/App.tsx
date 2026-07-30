@@ -13,9 +13,11 @@ import {
   openRunStream,
   sendCommand
 } from "./api";
+import { activityEvents, reduceRuntimeEvents } from "./live-output";
 import type {
   ArtifactMetadata,
   CommandName,
+  LiveOutputState,
   OracleAdvice,
   OracleQuestion,
   RunMode,
@@ -111,12 +113,18 @@ export default function App() {
   const [editableValues, setEditableValues] = useState<Record<string, string>>({});
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>();
   const [showNewRunPicker, setShowNewRunPicker] = useState(false);
+  const [showRawEvents, setShowRawEvents] = useState(false);
   const [pickerMode, setPickerMode] = useState<RunMode>("test");
   const [pickerPrompt, setPickerPrompt] = useState("");
   const [oracleAdvice, setOracleAdvice] = useState<OracleAdvice>();
   const [oracleQuestion, setOracleQuestion] = useState<OracleQuestion>("review");
 
   const selectedRun = runs.find(run => run.runId === selectedRunId);
+  const liveOutput = useMemo(() => reduceRuntimeEvents(events), [events]);
+  const visibleActivityEvents = useMemo(
+    () => showRawEvents ? events : activityEvents(events),
+    [events, showRawEvents]
+  );
   useEffect(() => {
     const fields = selectedRun?.approval?.editableFields ?? [];
     setEditableValues(Object.fromEntries(fields.map(field => [field, ""])));
@@ -184,10 +192,9 @@ export default function App() {
     void Promise.all([getRun(selectedRunId), getEvents(selectedRunId), getArtifacts(selectedRunId)])
       .then(([run, initialEvents, initialArtifacts]) => {
         if (cancelled) return;
-        setRuns(current => {
-          const filtered = current.filter(item => item.runId !== run.runId);
-          return [run, ...filtered];
-        });
+        setRuns(current => current.some(item => item.runId === run.runId)
+          ? current.map(item => item.runId === run.runId ? run : item)
+          : [...current, run]);
         setEvents(initialEvents);
         setArtifacts(initialArtifacts);
         const focusEvent = pickInitialFocus(initialEvents, run);
@@ -387,9 +394,150 @@ export default function App() {
         </section>
       </section>
 
-      <section className="timeline-strip panel"><div className="timeline-heading"><p className="eyebrow">Event Timeline</p><span>{events.length} captured events</span></div><div className="timeline">{events.length === 0 ? <span className="timeline-empty">No events captured.</span> : events.slice(-24).map(event => <button key={event.eventId} className={`timeline-event ${event.eventId === selectedEvent?.eventId ? "is-selected" : ""}`} onClick={() => { setSelectedEventId(event.eventId); setSelectedNodeId(event.nodeId); hasManualSelection.current = true; }}><span className="timeline-time">{formatTime(event.occurredAt)}</span><span className={`timeline-marker marker-${isTerminalEvent(event) ? "terminal" : event.type.includes("approval") ? "approval" : "event"}`} /><span className="timeline-type">{event.type}</span><span className="timeline-source">{event.source}</span></button>)}</div></section>
+      <section className="runtime-streams">
+        <LiveOutput state={liveOutput} />
+        <ActivityLog
+          events={visibleActivityEvents}
+          raw={showRawEvents}
+          selectedEventId={selectedEvent?.eventId}
+          onRawChange={setShowRawEvents}
+          onSelectEvent={(event) => {
+            setSelectedEventId(event.eventId);
+            setSelectedNodeId(event.nodeId);
+            hasManualSelection.current = true;
+          }}
+        />
+      </section>
     </main>
   );
+}
+
+function LiveOutput({ state }: { state: LiveOutputState }) {
+  const thinking = state.thinking.filter(record => !isRedactedContent(record.content));
+  const hasOutput = thinking.length > 0
+    || state.messages.length > 0
+    || state.tools.length > 0
+    || state.finalResult !== undefined;
+
+  return (
+    <section className="panel live-output-panel" role="region" aria-label="Live Output" aria-live="polite">
+      <div className="stream-heading">
+        <div><p className="eyebrow">Transcript</p><h2>Live Output</h2></div>
+        <span className="stream-count">{state.processedEventIds.length} events reduced</span>
+      </div>
+      <div className="live-output-scroll">
+        {!hasOutput ? <p className="stream-empty">Waiting for assistant output…</p> : null}
+        {thinking.map(record => (
+          <article className="live-record live-thinking" aria-label="Thinking" key={record.id}>
+            <LiveRecordHeader label="Thinking" status={record.status} />
+            <p className="live-thinking-content">{record.content || "Waiting for reasoning…"}</p>
+          </article>
+        ))}
+        {state.messages.map(record => (
+          <article className="live-record live-message" aria-label="Message" key={record.id}>
+            <LiveRecordHeader label="Message" status={record.status} />
+            {record.content
+              ? <MarkdownView markdown={record.content} />
+              : <p className="stream-empty">Waiting for message…</p>}
+          </article>
+        ))}
+        {state.tools.map(tool => (
+          <article className={`live-record live-tool tool-${tool.status}`} aria-label="Tool" key={tool.id}>
+            <LiveRecordHeader label={tool.name ?? "Tool"} status={tool.status} />
+            {tool.input !== undefined ? <pre className="live-tool-data">{formatLiveValue(tool.input)}</pre> : null}
+            {tool.output !== undefined ? <pre className="live-tool-data live-tool-output">{formatLiveValue(tool.output)}</pre> : null}
+            {tool.durationMs !== undefined ? <span className="live-tool-duration">{tool.durationMs} ms</span> : null}
+          </article>
+        ))}
+        {state.finalResult !== undefined ? (
+          <article className="live-record live-final" aria-label="Final message">
+            <LiveRecordHeader label="Final message" status="completed" />
+            <MarkdownView markdown={state.finalResult} />
+          </article>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function LiveRecordHeader({ label, status }: { label: string; status: string }) {
+  return (
+    <div className="live-record-heading">
+      <strong>{label}</strong>
+      <span className={`live-status live-status-${status}`}>{status}</span>
+    </div>
+  );
+}
+
+function ActivityLog({
+  events,
+  raw,
+  selectedEventId,
+  onRawChange,
+  onSelectEvent
+}: {
+  events: RuntimeEvent[];
+  raw: boolean;
+  selectedEventId?: string;
+  onRawChange: (raw: boolean) => void;
+  onSelectEvent: (event: RuntimeEvent) => void;
+}) {
+  return (
+    <section className="panel activity-panel" role="region" aria-label="Activity Log">
+      <div className="stream-heading activity-heading">
+        <div><p className="eyebrow">{raw ? "Unfiltered stream" : "Operations"}</p><h2>Activity Log</h2></div>
+        <button
+          type="button"
+          className={`raw-events-switch ${raw ? "is-on" : ""}`}
+          role="switch"
+          aria-label="Raw events"
+          aria-checked={raw}
+          onClick={() => onRawChange(!raw)}
+        >
+          <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+          <span>Raw events</span>
+        </button>
+      </div>
+      <div className="activity-log">
+        {events.length === 0 ? <p className="stream-empty">No activity captured.</p> : events.map(event => (
+          <button
+            type="button"
+            key={event.eventId}
+            className={`activity-event ${event.eventId === selectedEventId ? "is-selected" : ""}`}
+            aria-label={`${event.type} at ${formatTime(event.occurredAt)}`}
+            onClick={() => onSelectEvent(event)}
+          >
+            <span className={`activity-marker ${activityStateClass(event)}`} />
+            <span className="activity-event-main">
+              <span className="activity-event-type">{event.type}</span>
+              <span className="activity-event-source">{event.source} · {event.nodeId}</span>
+            </span>
+            <time dateTime={event.occurredAt}>{formatTime(event.occurredAt)}</time>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function activityStateClass(event: RuntimeEvent): string {
+  if (isTerminalEvent(event) || event.type.endsWith(".failed") || event.type.endsWith(".error")) {
+    return "is-terminal";
+  }
+  if (event.type.endsWith(".finished") || event.type.endsWith(".completed")) {
+    return "is-completed";
+  }
+  if (event.type.startsWith("approval.")) return "is-approval";
+  return "is-running";
+}
+
+function isRedactedContent(content: string): boolean {
+  return content.trim() === "[redacted]";
+}
+
+function formatLiveValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  return JSON.stringify(value, null, 2) ?? String(value);
 }
 
 function OracleCard({
