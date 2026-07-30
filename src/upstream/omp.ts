@@ -2,14 +2,19 @@ import type { ApprovalDecision, EventInput, PipelineRuntime, RuntimeContext } fr
 import { RunCancelledError } from "../runtime.js";
 import { StdioJsonlTransport, type UpstreamAdapterInfo, type UpstreamCommand, type UpstreamEvent, type UpstreamTransport } from "./transport.js";
 import { summarizeUpstreamPayload } from "./summarize.js";
-import { approvalRequestForDialog, dialogFromEvent, responseForDecision, type UpstreamDialog } from "./dialog.js";
+import { approvalRequestForDialog, dialogFromEvent, dialogFromHubEvent, responseForDecision, type UpstreamDialog } from "./dialog.js";
 import { OrderedUpstreamEvents } from "./ordered-events.js";
 import { RunRejectedError } from "../runtime.js";
 
+export { isHubWaitEvent } from "./dialog.js";
+
 export function normalizeOmpEvent(event: UpstreamEvent, nodeId: string): Omit<EventInput, "source" | "visibility"> | undefined {
   if (event.type === "response") return undefined;
+  if (event.type === "tool_execution_update" && event.toolName === "hub" && event.op === "wait") return undefined;
+  const payload = summarizeOmpEvent(event);
+  if (isRedactedOnlyPayload(payload)) return undefined;
   if (event.type === "extension_ui_request" && !dialogFromEvent(event)) {
-    return { nodeId, type: "omp.extension_ui.notice", payload: summarizeOmpEvent(event) };
+    return { nodeId, type: "omp.extension_ui.notice", payload };
   }
   const typeMap: Record<string, string> = {
     agent_start: "omp.agent.started",
@@ -22,7 +27,7 @@ export function normalizeOmpEvent(event: UpstreamEvent, nodeId: string): Omit<Ev
   };
   const explicit = event.type ? typeMap[event.type] : undefined;
   if (!explicit) return undefined;
-  return { nodeId, type: explicit, payload: summarizeOmpEvent(event) };
+  return { nodeId, type: explicit, payload };
 }
 
 export interface OmpRpcAdapterOptions {
@@ -32,6 +37,7 @@ export interface OmpRpcAdapterOptions {
   nodeIdPrefix?: string;
   inheritStderr?: boolean;
   env?: Record<string, string>;
+  cwd?: string;
   initialMessage?: string;
   transport?: UpstreamTransport;
 }
@@ -73,7 +79,8 @@ export class OmpRpcAdapter implements PipelineRuntime {
       args: this.options.args ?? this.staticInfo.args,
       spawnProcess: this.options.spawnProcess,
       inheritStderr: this.options.inheritStderr,
-      env: this.options.env
+      env: this.options.env,
+      cwd: this.options.cwd
     });
 
     const nodeIdPrefix = this.options.nodeIdPrefix ?? `${context.runId}_omp`;
@@ -89,7 +96,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
       };
       transport.onEvent(event => {
         const normalized = normalizeOmpEvent(event, nodeIdPrefix);
-        const dialog = event.type === "extension_ui_request" ? dialogFromEvent(event) : undefined;
+        const dialog = event.type === "extension_ui_request" ? dialogFromEvent(event) : dialogFromHubEvent(event);
         const task = ordered.enqueue(event, normalized, dialog ? async () => {
           session.dialog = dialog;
           const decision = await context.requestApproval(approvalRequestForDialog(dialog));
@@ -143,4 +150,8 @@ export class OmpRpcAdapter implements PipelineRuntime {
 
 function summarizeOmpEvent(event: UpstreamEvent): Record<string, unknown> {
   return summarizeUpstreamPayload(event as Record<string, unknown>);
+}
+
+function isRedactedOnlyPayload(payload: Record<string, unknown>): boolean {
+  return Object.keys(payload).length === 1 && payload.reasoning === "[redacted]";
 }

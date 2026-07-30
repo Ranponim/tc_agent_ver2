@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { JsonlEventStore } from "../src/event-store.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
 import { RuntimeManager } from "../src/runtime.js";
@@ -9,12 +12,28 @@ import { PiRpcAdapter, normalizePiEvent } from "../src/upstream/pi.js";
 import { InMemoryTransport } from "../src/upstream/transport.js";
 import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
 
+type WritableFakeChild = ChildProcess & { stdout: PassThrough };
+
 async function waitUntil(check: () => Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (await check()) return;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error("Timed out waiting for condition");
+}
+
+function createSpawnStub() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: vi.fn()
+  }) as unknown as WritableFakeChild;
+  child.stdin?.once("finish", () => child.emit("exit", 0, null));
+  return {
+    child,
+    spawnProcess: vi.fn(() => child) as unknown as typeof spawn
+  };
 }
 
 describe("PiRpcAdapter", () => {
@@ -41,6 +60,31 @@ describe("PiRpcAdapter", () => {
       "n1"
     );
     expect(out?.type).toBe("pi.extension_ui.notice");
+  });
+
+  it("passes its configured cwd to the pi transport", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const adapter = new PiRpcAdapter({ command: "pi", args: [], cwd: "/workspace", spawnProcess });
+    const ctx: RuntimeContext = {
+      runId: "run_cwd",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => ({
+        schemaVersion: 1,
+        eventId: "e_cwd",
+        runId: "run_cwd",
+        sequence: 1,
+        occurredAt: new Date().toISOString(),
+        ...input
+      }),
+      requestApproval: async () => ({ kind: "approved" })
+    };
+
+    const execution = adapter.execute(ctx);
+    child.stdout?.write(`${JSON.stringify({ type: "agent_settled" })}\n`);
+    await execution;
+
+    expect(vi.mocked(spawnProcess).mock.calls[0]?.[2]?.cwd).toBe("/workspace");
   });
 
   it("emits normalized events on agent_settled and resolves execute()", async () => {

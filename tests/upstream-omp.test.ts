@@ -1,13 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { JsonlEventStore } from "../src/event-store.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
 import { RuntimeManager } from "../src/runtime.js";
-import { OmpRpcAdapter, normalizeOmpEvent } from "../src/upstream/omp.js";
+import { dialogFromHubEvent, responseForDecision } from "../src/upstream/dialog.js";
+import { OmpRpcAdapter, isHubWaitEvent, normalizeOmpEvent } from "../src/upstream/omp.js";
 import { InMemoryTransport } from "../src/upstream/transport.js";
 import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
+
+type WritableFakeChild = ChildProcess & { stdout: PassThrough };
 
 async function setupManager() {
   const dir = await mkdtemp(join(tmpdir(), "omp-test-"));
@@ -24,6 +30,20 @@ async function waitUntil(check: () => Promise<boolean>): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   throw new Error("Timed out waiting for condition");
+}
+
+function createSpawnStub() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: vi.fn()
+  }) as unknown as WritableFakeChild;
+  child.stdin?.once("finish", () => child.emit("exit", 0, null));
+  return {
+    child,
+    spawnProcess: vi.fn(() => child) as unknown as typeof spawn
+  };
 }
 
 describe("OmpRpcAdapter", () => {
@@ -45,6 +65,65 @@ describe("OmpRpcAdapter", () => {
       method: "setWidget",
       widgetKey: "autoresearch"
     }, "node_x")?.type).toBe("omp.extension_ui.notice");
+  });
+
+  it("turns only hub wait starts into hub confirmation dialogs and steer responses", () => {
+    const event = {
+      type: "tool_execution_start",
+      toolName: "hub",
+      op: "wait",
+      toolCallId: "hub-call-1"
+    };
+    const dialog = dialogFromHubEvent(event);
+    expect(dialog).toMatchObject({
+      dialogId: "hub-call-1",
+      method: "confirm",
+      source: "hub"
+    });
+    expect(isHubWaitEvent({ ...event, type: "tool_execution_update" })).toBe(false);
+
+    expect(responseForDecision(dialog!, { kind: "approved" })).toMatchObject({ type: "steer", message: "Approved" });
+    expect(responseForDecision(dialog!, { kind: "modified", patch: { confirm: "Use the safe path" } }))
+      .toMatchObject({ type: "steer", message: "Use the safe path" });
+    expect(responseForDecision(dialog!, { kind: "modified", patch: {} }))
+      .toMatchObject({ type: "steer", message: "Approved with modifications" });
+    expect(responseForDecision(dialog!, { kind: "rejected", reason: "unsafe" }))
+      .toMatchObject({ type: "steer", message: "REJECTED: unsafe" });
+    expect(responseForDecision(dialog!, { kind: "cancelled" }))
+      .toMatchObject({ type: "steer", message: "REJECTED: cancelled by operator" });
+  });
+
+  it("filters hub wait updates and redacted-only summarized events", () => {
+    expect(normalizeOmpEvent({ type: "tool_execution_update", toolName: "hub", op: "wait" }, "node_x")).toBeUndefined();
+    expect(normalizeOmpEvent({
+      type: "message_update",
+      message: { content: [{ type: "thinking_delta", text: "private reasoning" }] }
+    }, "node_x")).toBeUndefined();
+  });
+
+  it("passes its configured cwd to the OMP transport", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const adapter = new OmpRpcAdapter({ command: "omp", args: [], cwd: "/workspace", spawnProcess });
+    const ctx: RuntimeContext = {
+      runId: "run_cwd",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => ({
+        schemaVersion: 1,
+        eventId: "e_cwd",
+        runId: "run_cwd",
+        sequence: 1,
+        occurredAt: new Date().toISOString(),
+        ...input
+      }),
+      requestApproval: async () => ({ kind: "approved" })
+    };
+
+    const execution = adapter.execute(ctx);
+    child.stdout?.write(`${JSON.stringify({ type: "agent_end" })}\n`);
+    await execution;
+
+    expect(vi.mocked(spawnProcess).mock.calls[0]?.[2]?.cwd).toBe("/workspace");
   });
 
   it("emits normalized events through context.emit and resolves on agent_end", async () => {

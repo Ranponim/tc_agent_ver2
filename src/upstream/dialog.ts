@@ -2,10 +2,12 @@ import type { ApprovalDecision, ApprovalRequest } from "../contracts.js";
 import type { UpstreamCommand, UpstreamEvent } from "./transport.js";
 
 export type DialogMethod = "confirm" | "select" | "input" | "editor";
+export type DialogSource = "extension_ui" | "hub";
 
 export interface UpstreamDialog {
   dialogId: string;
   method: DialogMethod;
+  source?: DialogSource;
   title?: string;
   message?: string;
   options?: string[];
@@ -18,10 +20,26 @@ export function dialogFromEvent(event: UpstreamEvent): UpstreamDialog | undefine
   return {
     dialogId: typeof event.id === "string" ? event.id : `extui_${Date.now()}`,
     method,
+    source: "extension_ui",
     ...(typeof event.title === "string" ? { title: event.title } : {}),
     ...(typeof event.message === "string" ? { message: event.message } : {}),
     ...(Array.isArray(event.options) ? { options: event.options.map(String) } : {}),
     ...(typeof event.prefill === "string" ? { prefill: event.prefill } : {})
+  };
+}
+
+export function isHubWaitEvent(event: UpstreamEvent): boolean {
+  return event.type === "tool_execution_start" && event.toolName === "hub" && event.op === "wait";
+}
+
+export function dialogFromHubEvent(event: UpstreamEvent): UpstreamDialog | undefined {
+  if (!isHubWaitEvent(event)) return undefined;
+  return {
+    dialogId: typeof event.toolCallId === "string" ? event.toolCallId : `hub_${Date.now()}`,
+    method: "confirm",
+    source: "hub",
+    title: "Approval required",
+    message: "Agent is waiting for operator approval"
   };
 }
 
@@ -35,6 +53,18 @@ export function approvalRequestForDialog(dialog: UpstreamDialog): ApprovalReques
 }
 
 export function responseForDecision(dialog: UpstreamDialog, decision: ApprovalDecision): UpstreamCommand {
+  if (dialog.source === "hub") {
+    const message = decision.kind === "approved"
+      ? "Approved"
+      : decision.kind === "modified"
+        ? typeof decision.patch[dialog.method] === "string"
+          ? decision.patch[dialog.method]
+          : "Approved with modifications"
+        : decision.kind === "rejected"
+          ? `REJECTED: ${decision.reason ?? "rejected by operator"}`
+          : "REJECTED: cancelled by operator";
+    return { id: `steer_${Date.now()}`, type: "steer", message };
+  }
   if (decision.kind === "rejected" || decision.kind === "cancelled") {
     return { id: dialog.dialogId, type: "extension_ui_response", cancelled: true };
   }

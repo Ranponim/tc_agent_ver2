@@ -13,6 +13,7 @@ export interface PiRpcAdapterOptions {
   nodeIdPrefix?: string;
   inheritStderr?: boolean;
   env?: Record<string, string>;
+  cwd?: string;
   initialMessage?: string;
   provider?: string;
   model?: string;
@@ -122,7 +123,8 @@ export class PiRpcAdapter implements PipelineRuntime {
       args,
       spawnProcess: this.options.spawnProcess,
       inheritStderr: this.options.inheritStderr,
-      env: this.options.env
+      env: this.options.env,
+      cwd: this.options.cwd
     });
 
     const nodeIdPrefix = this.options.nodeIdPrefix ?? `${context.runId}_pi`;
