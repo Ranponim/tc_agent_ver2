@@ -42,13 +42,13 @@ Adapters live under `src/upstream/` and share the newline-delimited JSONL transp
 
 ## Cline CLI Contract
 
-`cline-cli` is a deliberately one-shot, non-interactive runtime. When `AGENT_CWD` is set, it starts exactly:
+`cline-cli` is a deliberately one-shot, non-interactive runtime. When `CLINE_CLI_ARGS` is unset and `AGENT_CWD` is set, its default launch is:
 
 ```text
 cline --json --yolo --timeout 600 --cwd <AGENT_CWD> <prompt>
 ```
 
-Without `AGENT_CWD`, the `--cwd <AGENT_CWD>` pair is omitted. The prompt is always the final argument and is passed as one argument, never through a shell. On Windows, a standard npm command shim is resolved to its Node entry point and remains shell-free.
+Without `AGENT_CWD`, the `--cwd <AGENT_CWD>` pair is omitted. Setting `CLINE_CLI_ARGS` replaces the complete default argument list; the adapter still appends `--cwd <AGENT_CWD>` when configured, followed by the prompt. The prompt is always the final argument and is passed as one argument, never through a shell. On Windows, a standard npm command shim is resolved to its Node entry point and remains shell-free.
 
 Cline exposes no Dashboard steering or approval/HITL controls. Cancellation kills the process with `SIGTERM`; the adapter does not write an interactive abort command to Cline stdin. The adapter succeeds only after a `run_result` with `finishReason: "completed"`. A non-completed result, JSONL parse failure, launch failure, or process exit before `run_result` fails the run. In every case, already queued normalized events are drained before execution returns.
 
@@ -93,7 +93,7 @@ Live Output is a replay-safe projection of persisted events, not a second upstre
 - Tool starts and ends become running, completed, or error tool records. Final results derive from run completion, Cline `run_result`, or a completed/settled upstream agent.
 - Redacted reasoning is never rendered in Live Output.
 
-The Dashboard exposes the projection in the accessible **Live Output** region. Its **Activity Log** default-denies high-volume stream noise: message/thinking deltas and updates, tool updates, bash output, and queue updates do not appear there by default. It retains lifecycle, tool boundaries, approvals, errors, retries, compaction, artifacts, usage, and terminal events. Enabling **Raw events** displays the complete persisted event array, including stream noise and unknown vendor event families. Selecting an Activity Log event retains the event and node inspector behavior.
+The Dashboard exposes the projection in the accessible **Live Output** region. Its **Activity Log** default-denies high-volume stream noise: message/thinking deltas and updates, tool updates, bash output, and queue updates do not appear there by default. It retains lifecycle, tool boundaries, approvals, errors, retries, compaction, artifacts, usage, and terminal events. Enabling **Raw events** displays every persisted normalized event, including stream noise. Selecting an Activity Log event retains the event and node inspector behavior.
 
 ## Approvals, Steering, and Cancellation
 
