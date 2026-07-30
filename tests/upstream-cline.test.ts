@@ -40,11 +40,21 @@ function createSpawnStub() {
     stderr: new PassThrough(),
     kill: vi.fn()
   }) as unknown as WritableFakeChild;
-  child.stdin?.once("finish", () => child.emit("exit", 0, null));
+  child.stdin?.once("finish", () => finishSpawnedChild(child));
   return {
     child,
     spawnProcess: vi.fn(() => child) as unknown as typeof spawn
   };
+}
+
+function finishSpawnedChild(
+  child: WritableFakeChild,
+  code: number | null = 0,
+  signal: NodeJS.Signals | null = null
+): void {
+  child.emit("exit", code, signal);
+  child.stdout.end();
+  child.emit("close", code, signal);
 }
 
 function createSpawnErrorStub() {
@@ -358,7 +368,7 @@ describe("ClineCliAdapter", () => {
         text: "server-canary-123456789 adapter-canary-123456789",
         finishReason: "completed"
       })}\n`);
-      child.emit("exit", 0, null);
+      finishSpawnedChild(child);
       await execution;
 
       expect(JSON.stringify(emitted)).not.toMatch(/server-canary-123456789|adapter-canary-123456789/);
@@ -429,7 +439,7 @@ describe("ClineCliAdapter", () => {
     await expect(execution).rejects.toThrow(/Unexpected end of JSON input/);
   });
 
-  it("rejects malformed unterminated trailing JSON flushed at process exit", async () => {
+  it("rejects malformed unterminated trailing JSON flushed at stdio close", async () => {
     const { child, spawnProcess } = createSpawnStub();
     const execution = new ClineCliAdapter({ spawnProcess }).execute(createContext());
 
@@ -438,7 +448,27 @@ describe("ClineCliAdapter", () => {
       text: "complete",
       finishReason: "completed"
     })}\n{"unterminated"`);
+    finishSpawnedChild(child);
+
+    await expect(execution).rejects.toThrow();
+  });
+
+  it.each([
+    { name: "complete line", malformed: '{"malformed":}\n' },
+    { name: "partial trailing data", malformed: '{"malformed"' }
+  ])("rejects malformed $name that arrives after process exit but before EOF", async ({ malformed }) => {
+    const { child, spawnProcess } = createSpawnStub();
+    const execution = new ClineCliAdapter({ spawnProcess }).execute(createContext());
+
+    child.stdout.write(`${JSON.stringify({
+      type: "run_result",
+      text: "complete",
+      finishReason: "completed"
+    })}\n`);
     child.emit("exit", 0, null);
+    child.stdout.write(malformed);
+    child.stdout.end();
+    child.emit("close", 0, null);
 
     await expect(execution).rejects.toThrow();
   });
@@ -623,7 +653,7 @@ describe("ClineCliAdapter", () => {
       text: "complete",
       finishReason: "completed"
     })}\n`);
-    child.emit("exit", 0, null);
+    finishSpawnedChild(child);
     await execution;
 
     expect(spawnProcess).toHaveBeenCalledWith(
@@ -644,7 +674,7 @@ describe("ClineCliAdapter", () => {
       text: "complete",
       finishReason: "completed"
     })}\n`);
-    child.emit("exit", 0, null);
+    finishSpawnedChild(child);
     await execution;
 
     expect(spawnProcess).toHaveBeenCalledWith(

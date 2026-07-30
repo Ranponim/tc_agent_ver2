@@ -30,7 +30,11 @@ function createSpawnStub() {
     stderr: new PassThrough(),
     kill: vi.fn()
   }) as unknown as WritableFakeChild;
-  child.stdin?.once("finish", () => child.emit("exit", 0, null));
+  child.stdin?.once("finish", () => {
+    child.emit("exit", 0, null);
+    child.stdout.end();
+    child.emit("close", 0, null);
+  });
   return {
     child,
     spawnProcess: vi.fn(() => child) as unknown as typeof spawn

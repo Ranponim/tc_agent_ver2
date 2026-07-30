@@ -75,7 +75,7 @@ export class StdioJsonlTransport implements UpstreamTransport {
       stdout.setEncoding("utf8");
       stdout.on("data", (chunk: string) => this.handleChunk(chunk));
     }
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (this.closed) return;
       this.closed = true;
       this.flushBuffer();

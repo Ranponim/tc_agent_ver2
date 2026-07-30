@@ -4,6 +4,8 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryTransport, StdioJsonlTransport } from "../src/upstream/transport.js";
 
+type WritableFakeChild = ChildProcess & { stdout: PassThrough };
+
 describe("InMemoryTransport", () => {
   it("captures sends and emits events to subscribers", () => {
     const transport = new InMemoryTransport();
@@ -42,7 +44,7 @@ describe("StdioJsonlTransport", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       kill: vi.fn()
-    }) as unknown as ChildProcess;
+    }) as unknown as WritableFakeChild;
     const spawnProcess = vi.fn(() => fakeChild) as unknown as typeof spawn;
 
     const transport = new StdioJsonlTransport({
@@ -68,5 +70,57 @@ describe("StdioJsonlTransport", () => {
     transport.emit({ type: "alpha" });
     transport.emit({ type: "beta" });
     expect(chunks).toEqual(["alpha", "beta"]);
+  });
+
+  it("waits for stdio close before flushing stdout that arrives after process exit", () => {
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn()
+    }) as unknown as WritableFakeChild;
+    const spawnProcess = vi.fn(() => fakeChild) as unknown as typeof spawn;
+    const transport = new StdioJsonlTransport({
+      command: "cline",
+      args: [],
+      spawnProcess
+    });
+    const observed: string[] = [];
+    transport.onEvent(event => observed.push(`event:${event.type}`));
+    transport.onExit(({ code }) => observed.push(`exit:${code}`));
+
+    fakeChild.emit("exit", 0, null);
+    fakeChild.stdout?.write('{"type":"late"}');
+
+    expect(observed).toEqual([]);
+
+    fakeChild.stdout?.end();
+    fakeChild.emit("close", 0, null);
+
+    expect(observed).toEqual(["event:late", "exit:0"]);
+  });
+
+  it("closes without hanging when close is called repeatedly", async () => {
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn()
+    }) as unknown as WritableFakeChild;
+    fakeChild.stdin?.once("finish", () => {
+      fakeChild.emit("exit", 0, null);
+      fakeChild.stdout?.end();
+      fakeChild.emit("close", 0, null);
+    });
+    const spawnProcess = vi.fn(() => fakeChild) as unknown as typeof spawn;
+    const transport = new StdioJsonlTransport({
+      command: "cline",
+      args: [],
+      spawnProcess
+    });
+
+    await Promise.all([transport.close(), transport.close()]);
+    await transport.close();
+    expect(fakeChild.stdin?.writableEnded).toBe(true);
   });
 });
