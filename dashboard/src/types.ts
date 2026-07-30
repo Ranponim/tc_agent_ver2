@@ -65,6 +65,51 @@ export interface RuntimeEvent {
   occurredAt: string;
 }
 
+export type LiveContentStatus = "streaming" | "completed";
+
+export interface LiveContentRecord {
+  id: string;
+  adapter: string;
+  nodeId: string;
+  content: string;
+  status: LiveContentStatus;
+}
+
+export type LiveToolStatus = "running" | "completed" | "error";
+
+export interface LiveToolRecord {
+  id: string;
+  adapter: string;
+  nodeId: string;
+  toolCallId?: string;
+  name?: string;
+  input?: unknown;
+  output?: unknown;
+  durationMs?: number;
+  status: LiveToolStatus;
+}
+
+export interface LiveOutputDiagnostic {
+  type: "stream.content_mismatch";
+  adapter: string;
+  contentKind: "thinking" | "message";
+  streamedLength: number;
+  authoritativeLength: number;
+  streamedHash: string;
+  authoritativeHash: string;
+  matched: false;
+}
+
+export interface LiveOutputState {
+  thinking: LiveContentRecord[];
+  messages: LiveContentRecord[];
+  tools: LiveToolRecord[];
+  finalResult?: string;
+  usage?: Record<string, unknown>;
+  diagnostics: LiveOutputDiagnostic[];
+  processedEventIds: string[];
+}
+
 export interface ArtifactMetadata {
   artifactId: string;
   runId: string;
