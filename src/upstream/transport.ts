@@ -16,6 +16,7 @@ export interface UpstreamTransport {
   readonly onExit: (handler: (info: { code: number | null; signal: NodeJS.Signals | null }) => void) => () => void;
   readonly onParseError: (handler: (info: { line: string; error: Error }) => void) => () => void;
   send(command: UpstreamCommand): void;
+  kill(signal?: NodeJS.Signals): void;
   close(): Promise<void>;
 }
 
@@ -24,6 +25,7 @@ export interface UpstreamTransportOptions {
   args: string[];
   spawnProcess?: typeof spawn;
   env?: Record<string, string>;
+  cwd?: string;
   inheritStderr?: boolean;
 }
 
@@ -44,6 +46,7 @@ export class StdioJsonlTransport implements UpstreamTransport {
     const spawnOptions: import("node:child_process").SpawnOptions = {
       stdio,
       env: { ...process.env, ...(options.env ?? {}) },
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       ...(useShellForWindowsShim ? { shell: true } : {})
     };
     const child = spawnProcess(options.command, options.args, spawnOptions);
@@ -102,6 +105,10 @@ export class StdioJsonlTransport implements UpstreamTransport {
     stdin.write(`${JSON.stringify(command)}\n`);
   }
 
+  public kill(signal: NodeJS.Signals = "SIGTERM"): void {
+    this.child.kill(signal);
+  }
+
   public async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -146,6 +153,7 @@ export class InMemoryTransport implements UpstreamTransport {
   private readonly exitHandlers: Array<(info: { code: number | null; signal: NodeJS.Signals | null }) => void> = [];
   private readonly parseErrorHandlers: Array<(info: { line: string; error: Error }) => void> = [];
   public readonly sends: UpstreamCommand[] = [];
+  public readonly kills: NodeJS.Signals[] = [];
   private closed = false;
 
   public emit(event: UpstreamEvent): void {
@@ -187,6 +195,10 @@ export class InMemoryTransport implements UpstreamTransport {
   public send(command: UpstreamCommand): void {
     if (this.closed) throw new Error("InMemoryTransport is closed");
     this.sends.push(command);
+  }
+
+  public kill(signal: NodeJS.Signals = "SIGTERM"): void {
+    this.kills.push(signal);
   }
 
   public async close(): Promise<void> {

@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryTransport, StdioJsonlTransport } from "../src/upstream/transport.js";
 
 describe("InMemoryTransport", () => {
@@ -22,9 +25,39 @@ describe("InMemoryTransport", () => {
     transport.emitExit(0);
     expect(received).toEqual({ code: 0, signal: null });
   });
+
+  it("captures explicit kill signals", () => {
+    const transport = new InMemoryTransport();
+
+    transport.kill("SIGKILL");
+
+    expect(transport.kills).toEqual(["SIGKILL"]);
+  });
 });
 
 describe("StdioJsonlTransport", () => {
+  it("passes cwd to spawn and terminates the child with SIGTERM by default", () => {
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn()
+    }) as unknown as ChildProcess;
+    const spawnProcess = vi.fn(() => fakeChild) as unknown as typeof spawn;
+
+    const transport = new StdioJsonlTransport({
+      command: "omp",
+      args: [],
+      cwd: "/workspace",
+      spawnProcess
+    });
+
+    const spawnOptions = vi.mocked(spawnProcess).mock.calls[0]?.[2];
+    expect(spawnOptions?.cwd).toBe("/workspace");
+    transport.kill();
+    expect(fakeChild.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
   it("frames chunks split across writes via manual LF splitting", () => {
     const transport = new InMemoryTransport();
     expect(transport).toBeTruthy();
