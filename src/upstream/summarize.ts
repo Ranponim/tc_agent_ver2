@@ -30,6 +30,7 @@
  */
 
 import type { ArtifactMetadata, ArtifactStore } from "../contracts.js";
+import { redactCredentialString } from "./redact.js";
 
 const MAX_FIELD = 500;
 const MAX_TEXT = 20000;
@@ -51,7 +52,26 @@ export function summarizeUpstreamPayload(event: Record<string, unknown>): Record
     }
     extract(key, value, out);
   }
+  preserveExactStreamContent(event, out);
   return out;
+}
+
+function preserveExactStreamContent(
+  event: Record<string, unknown>,
+  out: Record<string, unknown>
+): void {
+  const nested = isPlainObject(event.assistantMessageEvent)
+    ? event.assistantMessageEvent
+    : event;
+  const type = nested.type;
+  if (type !== "text_delta" && type !== "text_end") return;
+  const field = type === "text_delta" ? "delta" : "content";
+  const value = nested[field];
+  if (typeof value !== "string") return;
+  const split = splitThinkBlocks(value);
+  out.type = type;
+  out[field] = redactCredentialString(split.text);
+  if (split.thinking) out.reasoning = "[redacted]";
 }
 
 function extract(key: string, value: unknown, out: Record<string, unknown>): void {

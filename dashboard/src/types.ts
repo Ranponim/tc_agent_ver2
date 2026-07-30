@@ -1,5 +1,5 @@
 export type RunStatus = "queued" | "running" | "waiting_approval" | "completed" | "failed" | "rejected" | "cancelled";
-export type RunMode = "test" | "omp-rpc" | "pi-rpc";
+export type RunMode = "test" | "omp-rpc" | "pi-rpc" | "cline-cli";
 
 export type OracleQuestion = "approve" | "reject" | "modify" | "review";
 export type OracleRecommendation = "approve" | "reject" | "modify" | "review";
@@ -59,7 +59,7 @@ export interface RuntimeEvent {
   parentNodeId?: string;
   type: string;
   source: string;
-  payload: unknown;
+  payload?: unknown;
   visibility: "summary" | "evidence" | "redacted";
   causationId?: string;
   occurredAt: string;
@@ -71,6 +71,8 @@ export interface LiveContentRecord {
   id: string;
   adapter: string;
   nodeId: string;
+  upstreamId?: string;
+  sequence: number;
   content: string;
   status: LiveContentStatus;
 }
@@ -81,6 +83,7 @@ export interface LiveToolRecord {
   id: string;
   adapter: string;
   nodeId: string;
+  sequence: number;
   toolCallId?: string;
   name?: string;
   input?: unknown;
@@ -104,11 +107,29 @@ export interface LiveOutputState {
   thinking: LiveContentRecord[];
   messages: LiveContentRecord[];
   tools: LiveToolRecord[];
+  items: LiveOutputItem[];
   finalResult?: string;
   usage?: Record<string, unknown>;
   diagnostics: LiveOutputDiagnostic[];
-  processedEventIds: string[];
+  processedEventIds: ReadonlySet<string>;
 }
+
+export type LiveOutputItem =
+  | ({ kind: "thinking" | "message" } & LiveContentRecord)
+  | ({ kind: "tool" } & LiveToolRecord)
+  | {
+    kind: "final";
+    id: string;
+    sequence: number;
+    content: string;
+    status: "completed";
+  }
+  | {
+    kind: "usage";
+    id: string;
+    sequence: number;
+    usage: Record<string, unknown>;
+  };
 
 export interface ArtifactMetadata {
   artifactId: string;

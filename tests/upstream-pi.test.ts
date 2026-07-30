@@ -7,10 +7,11 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { JsonlEventStore } from "../src/event-store.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
-import { RuntimeManager } from "../src/runtime.js";
+import { RunCancelledError, RuntimeManager } from "../src/runtime.js";
 import { PiRpcAdapter, normalizePiEvent } from "../src/upstream/pi.js";
 import { InMemoryTransport } from "../src/upstream/transport.js";
 import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
+import { reduceRuntimeEvents } from "../dashboard/src/live-output.js";
 
 type WritableFakeChild = ChildProcess & { stdout: PassThrough };
 
@@ -37,6 +38,36 @@ function createSpawnStub() {
 }
 
 describe("PiRpcAdapter", () => {
+  it("settles an active non-gate execution when it is cancelled", async () => {
+    const transport = new InMemoryTransport();
+    const controller = new AbortController();
+    const adapter = new PiRpcAdapter({ transport });
+    const execution = adapter.execute({
+      runId: "run_cancel",
+      inputPath: "/tmp/sample.md",
+      signal: controller.signal,
+      emit: async input => ({
+        schemaVersion: 1,
+        eventId: "event_cancel",
+        runId: "run_cancel",
+        sequence: 1,
+        occurredAt: new Date().toISOString(),
+        ...input
+      }),
+      requestApproval: async () => ({ kind: "approved" })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    controller.abort();
+    const outcome = await Promise.race([
+      execution.then(() => "resolved", error => error instanceof RunCancelledError ? "cancelled" : "rejected"),
+      new Promise<string>(resolve => setTimeout(() => resolve("pending"), 50))
+    ]);
+
+    expect(outcome).toBe("cancelled");
+    expect(transport.sends.some(command => command.type === "abort")).toBe(true);
+  });
+
   it("normalizes pi RPC event types into the generic event envelope", () => {
     expect(normalizePiEvent({ type: "agent_start" }, "n1")?.type).toBe("pi.agent.started");
     expect(normalizePiEvent({ type: "turn_end", message: { role: "assistant" } }, "n1")?.type).toBe("pi.turn.finished");
@@ -127,6 +158,49 @@ describe("PiRpcAdapter", () => {
     expect(types).toContain("pi.turn.started");
     expect(types).toContain("pi.tool.finished");
     expect(types).toContain("pi.agent.settled");
+  });
+
+  it("preserves exact long Unicode stream deltas and authoritative content through projection", async () => {
+    const transport = new InMemoryTransport();
+    const adapter = new PiRpcAdapter({ transport, nodeIdPrefix: "run_exact_pi" });
+    const emitted: RuntimeEvent[] = [];
+    const delta = ` 시작\n${"한글🙂".repeat(240)}\n `;
+    const authoritative = `${delta}끝\n`;
+    const context: RuntimeContext = {
+      runId: "run_exact",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => {
+        const event: RuntimeEvent = {
+          schemaVersion: 1,
+          eventId: `event_${emitted.length + 1}`,
+          runId: "run_exact",
+          sequence: emitted.length + 1,
+          occurredAt: new Date().toISOString(),
+          ...input
+        };
+        emitted.push(event);
+        return event;
+      },
+      requestApproval: async () => ({ kind: "approved" })
+    };
+    const execution = adapter.execute(context);
+    await new Promise(resolve => setImmediate(resolve));
+
+    transport.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta }
+    });
+    transport.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_end", content: authoritative }
+    });
+    transport.emit({ type: "agent_settled" });
+    await execution;
+
+    expect((emitted[0]?.payload as Record<string, unknown>).delta).toBe(delta);
+    expect((emitted[1]?.payload as Record<string, unknown>).content).toBe(authoritative);
+    expect(reduceRuntimeEvents(emitted).messages[0]?.content).toBe(authoritative);
   });
 
   it("rejects RuntimeManager.createRun when pi-rpc mode is not configured", async () => {

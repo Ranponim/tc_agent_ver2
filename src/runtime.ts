@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve, sep } from "node:path";
 import {
   commandSchema,
+  runModeSchema,
   type ApprovalDecision,
   type ApprovalRequest,
   type ArtifactMetadata,
@@ -276,6 +277,9 @@ export class RuntimeManager {
         }
         break;
       case "run.cancel":
+        if (gate) {
+          await record.executor.control?.respondToApproval?.(command.runId, { kind: "cancelled" });
+        }
         await this.append(record, {
           nodeId,
           type: "runtime.cancel_requested",
@@ -284,8 +288,8 @@ export class RuntimeManager {
           visibility: "summary",
           causationId: command.commandId
         });
-        record.control.abortController.abort();
         if (gate) this.resolveGate(record, { kind: "cancelled" });
+        record.control.abortController.abort();
         break;
       case "runtime.take_control": {
         const message = command.payload?.message;
@@ -465,8 +469,9 @@ export class RuntimeManager {
     const events = await this.options.eventStore.list(runId);
     const started = events.find(event => event.type === "run.started");
     if (!started || !isRecord(started.payload)) return;
-    const rawMode = started.payload.mode;
-    if (rawMode !== "test" && rawMode !== "omp-rpc" && rawMode !== "pi-rpc") return;
+    const parsedMode = runModeSchema.safeParse(started.payload.mode);
+    if (!parsedMode.success) return;
+    const rawMode = parsedMode.data;
     const inputPath = typeof started.payload.inputPath === "string" ? started.payload.inputPath : "";
     const terminal = [...events].reverse().find(event =>
       event.type === "run.finished"

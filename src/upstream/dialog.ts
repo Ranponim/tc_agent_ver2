@@ -48,7 +48,7 @@ export function approvalRequestForDialog(dialog: UpstreamDialog): ApprovalReques
     subject: dialog.title ?? "Agent needs operator input",
     reason: dialog.message ?? `Agent requested a ${dialog.method} response`,
     evidence: dialog.options ?? [],
-    editableFields: [dialog.method]
+    editableFields: [dialog.source === "hub" ? "response" : dialog.method]
   };
 }
 
@@ -57,8 +57,8 @@ export function responseForDecision(dialog: UpstreamDialog, decision: ApprovalDe
     const message = decision.kind === "approved"
       ? "Approved"
       : decision.kind === "modified"
-        ? typeof decision.patch[dialog.method] === "string"
-          ? decision.patch[dialog.method]
+        ? typeof decision.patch.response === "string"
+          ? decision.patch.response
           : "Approved with modifications"
         : decision.kind === "rejected"
           ? `REJECTED: ${decision.reason ?? "rejected by operator"}`

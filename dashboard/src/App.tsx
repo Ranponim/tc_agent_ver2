@@ -13,7 +13,11 @@ import {
   openRunStream,
   sendCommand
 } from "./api";
-import { activityEvents, reduceRuntimeEvents } from "./live-output";
+import {
+  activityEvents,
+  createLiveOutputProjection,
+  projectRuntimeEvents
+} from "./live-output";
 import type {
   ArtifactMetadata,
   CommandName,
@@ -118,9 +122,13 @@ export default function App() {
   const [pickerPrompt, setPickerPrompt] = useState("");
   const [oracleAdvice, setOracleAdvice] = useState<OracleAdvice>();
   const [oracleQuestion, setOracleQuestion] = useState<OracleQuestion>("review");
+  const liveOutputProjection = useRef(createLiveOutputProjection());
 
   const selectedRun = runs.find(run => run.runId === selectedRunId);
-  const liveOutput = useMemo(() => reduceRuntimeEvents(events), [events]);
+  const liveOutput = useMemo(
+    () => projectRuntimeEvents(liveOutputProjection.current, selectedRunId, events),
+    [events, selectedRunId]
+  );
   const visibleActivityEvents = useMemo(
     () => showRawEvents ? events : activityEvents(events),
     [events, showRawEvents]
@@ -356,7 +364,7 @@ export default function App() {
                 rows={4}
               />
             </label>
-            <p className="modal-hint">{availableModes.length === 0 ? "No runtime modes reported by server. Defaulting to test." : "Pick the upstream harness. test is fully offline; omp-rpc and pi-rpc require the corresponding CLI on the PATH."}</p>
+            <p className="modal-hint">{availableModes.length === 0 ? "No runtime modes reported by server. Defaulting to test." : "Pick the upstream harness. test is fully offline; omp-rpc, pi-rpc, and cline-cli require the corresponding CLI on the PATH."}</p>
             <div className="modal-actions">
               <button className="ghost-button" onClick={() => setShowNewRunPicker(false)}>Cancel</button>
               <button className="primary-button" onClick={() => void handleStart(pickerMode)} disabled={starting}>{starting ? "BOOTING…" : `START ${pickerMode.toUpperCase()}`}</button>
@@ -413,48 +421,68 @@ export default function App() {
 }
 
 function LiveOutput({ state }: { state: LiveOutputState }) {
-  const thinking = state.thinking.filter(record => !isRedactedContent(record.content));
-  const hasOutput = thinking.length > 0
-    || state.messages.length > 0
-    || state.tools.length > 0
-    || state.finalResult !== undefined;
+  const items = state.items.filter(item =>
+    item.kind !== "thinking" || !isRedactedContent(item.content)
+  );
+  const hasOutput = items.length > 0;
 
   return (
     <section className="panel live-output-panel" role="region" aria-label="Live Output" aria-live="polite">
       <div className="stream-heading">
         <div><p className="eyebrow">Transcript</p><h2>Live Output</h2></div>
-        <span className="stream-count">{state.processedEventIds.length} events reduced</span>
+        <span className="stream-count">{state.processedEventIds.size} events reduced</span>
       </div>
       <div className="live-output-scroll">
         {!hasOutput ? <p className="stream-empty">Waiting for assistant output…</p> : null}
-        {thinking.map(record => (
-          <article className="live-record live-thinking" aria-label="Thinking" key={record.id}>
-            <LiveRecordHeader label="Thinking" status={record.status} />
-            <p className="live-thinking-content">{record.content || "Waiting for reasoning…"}</p>
-          </article>
-        ))}
-        {state.messages.map(record => (
-          <article className="live-record live-message" aria-label="Message" key={record.id}>
-            <LiveRecordHeader label="Message" status={record.status} />
-            {record.content
-              ? <MarkdownView markdown={record.content} />
-              : <p className="stream-empty">Waiting for message…</p>}
-          </article>
-        ))}
-        {state.tools.map(tool => (
-          <article className={`live-record live-tool tool-${tool.status}`} aria-label="Tool" key={tool.id}>
-            <LiveRecordHeader label={tool.name ?? "Tool"} status={tool.status} />
-            {tool.input !== undefined ? <pre className="live-tool-data">{formatLiveValue(tool.input)}</pre> : null}
-            {tool.output !== undefined ? <pre className="live-tool-data live-tool-output">{formatLiveValue(tool.output)}</pre> : null}
-            {tool.durationMs !== undefined ? <span className="live-tool-duration">{tool.durationMs} ms</span> : null}
-          </article>
-        ))}
-        {state.finalResult !== undefined ? (
-          <article className="live-record live-final" aria-label="Final message">
-            <LiveRecordHeader label="Final message" status="completed" />
-            <MarkdownView markdown={state.finalResult} />
-          </article>
+        {state.diagnostics.length > 0 ? (
+          <div className="stream-warning" role="status">
+            {state.diagnostics.length} stream content mismatch{state.diagnostics.length === 1 ? "" : "es"} detected; authoritative content shown.
+          </div>
         ) : null}
+        {items.map(item => {
+          if (item.kind === "thinking") {
+            return (
+              <article className="live-record live-thinking" aria-label="Thinking" key={item.id}>
+                <LiveRecordHeader label="Thinking" status={item.status} />
+                <p className="live-thinking-content">{item.content || "Waiting for reasoning"}</p>
+              </article>
+            );
+          }
+          if (item.kind === "message") {
+            return (
+              <article className="live-record live-message" aria-label="Message" key={item.id}>
+                <LiveRecordHeader label="Message" status={item.status} />
+                {item.content
+                  ? <MarkdownView markdown={item.content} />
+                  : <p className="stream-empty">Waiting for message</p>}
+              </article>
+            );
+          }
+          if (item.kind === "tool") {
+            return (
+              <article className={`live-record live-tool tool-${item.status}`} aria-label="Tool" key={item.id}>
+                <LiveRecordHeader label={item.name ?? "Tool"} status={item.status} />
+                {item.input !== undefined ? <pre className="live-tool-data">{formatLiveValue(item.input)}</pre> : null}
+                {item.output !== undefined ? <pre className="live-tool-data live-tool-output">{formatLiveValue(item.output)}</pre> : null}
+                {item.durationMs !== undefined ? <span className="live-tool-duration">{item.durationMs} ms</span> : null}
+              </article>
+            );
+          }
+          if (item.kind === "usage") {
+            return (
+              <article className="live-record live-usage" aria-label="Usage" key={item.id}>
+                <LiveRecordHeader label="Usage" status="current" />
+                <p className="live-usage-summary">{formatUsage(item.usage)}</p>
+              </article>
+            );
+          }
+          return (
+            <article className="live-record live-final" aria-label="Final message" key={item.id}>
+              <LiveRecordHeader label="Final message" status="completed" />
+              <MarkdownView markdown={item.content} />
+            </article>
+          );
+        })}
       </div>
     </section>
   );
@@ -538,6 +566,27 @@ function isRedactedContent(content: string): boolean {
 function formatLiveValue(value: unknown): string {
   if (typeof value === "string") return value;
   return JSON.stringify(value, null, 2) ?? String(value);
+}
+
+function formatUsage(usage: Record<string, unknown>): string {
+  const input = numberFromUsage(usage, "inputTokens", "input");
+  const output = numberFromUsage(usage, "outputTokens", "output");
+  const total = numberFromUsage(usage, "totalTokens", "total");
+  const parts = [
+    input !== undefined ? `${input} input` : undefined,
+    output !== undefined ? `${output} output` : undefined,
+    total !== undefined ? `${total} total` : undefined
+  ].filter((part): part is string => part !== undefined);
+  return parts.length > 0 ? parts.join(" / ") : formatLiveValue(usage);
+}
+
+function numberFromUsage(
+  usage: Record<string, unknown>,
+  primary: string,
+  fallback: string
+): number | undefined {
+  const value = usage[primary] ?? usage[fallback];
+  return typeof value === "number" ? value : undefined;
 }
 
 function OracleCard({

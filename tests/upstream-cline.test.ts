@@ -253,10 +253,132 @@ describe("normalizeClineEvent", () => {
       /api-secret-value|token-secret-value|client-secret-value|environment-secret-value|password-secret-value/
     );
   });
+
+  it("redacts credential patterns in message, tool, result, and nested string fields", () => {
+    const bearer = "Bearer review-token-123456789";
+    const apiKey = "sk-review-secret-123456789";
+    const cases = [
+      normalizeClineEvent({
+        type: "agent_event",
+        event: {
+          type: "content_start",
+          contentType: "text",
+          text: ` before ${bearer}\n${apiKey} after `,
+          accumulated: ` before ${bearer}\n${apiKey} after `
+        }
+      }, "node"),
+      normalizeClineEvent({
+        type: "agent_event",
+        event: {
+          type: "content_end",
+          contentType: "tool",
+          output: {
+            stdout: `result=${bearer}`,
+            nested: [`OPENAI_API_KEY=${apiKey}`, { note: `token: ${apiKey}` }]
+          }
+        }
+      }, "node"),
+      normalizeClineEvent({
+        type: "run_result",
+        text: `done with ${bearer} and ${apiKey}`,
+        finishReason: "completed"
+      }, "node")
+    ];
+
+    const serialized = JSON.stringify(cases);
+    expect(serialized).not.toContain("review-token-123456789");
+    expect(serialized).not.toContain("sk-review-secret-123456789");
+    expect(cases[0]?.payload).toEqual({
+      delta: " before Bearer [redacted]\n[redacted] after ",
+      accumulated: " before Bearer [redacted]\n[redacted] after "
+    });
+    expect(cases[1]?.payload).toEqual({
+      output: {
+        stdout: "result=Bearer [redacted]",
+        nested: ["OPENAI_API_KEY=[redacted]", { note: "token: [redacted]" }]
+      }
+    });
+    expect(cases[2]?.payload).toEqual({
+      text: "done with Bearer [redacted] and [redacted]",
+      finishReason: "completed"
+    });
+  });
 });
 
 describe("ClineCliAdapter", () => {
-  it("does not resolve on done and resolves only after a completed run_result", async () => {
+  it("spawns with a least-privilege environment and redacts excluded environment canaries", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const previousServerSecret = process.env.TC_SERVER_SECRET;
+    const previousOpenAiKey = process.env.OPENAI_API_KEY;
+    process.env.TC_SERVER_SECRET = "server-canary-123456789";
+    process.env.OPENAI_API_KEY = "sk-server-secret-123456789";
+    const emitted: EventInput[] = [];
+    try {
+      const context = createContext(undefined, async input => {
+        emitted.push(input);
+        return {
+          schemaVersion: 1,
+          eventId: `event_${emitted.length}`,
+          runId: "run_cline",
+          sequence: emitted.length,
+          occurredAt: new Date().toISOString(),
+          ...input
+        };
+      });
+      const execution = new ClineCliAdapter({
+        spawnProcess,
+        env: {
+          CLINE_ADAPTER_SECRET: "adapter-canary-123456789",
+          CLINE_SAFE_FLAG: "enabled"
+        }
+      }).execute(context);
+
+      const childEnv = vi.mocked(spawnProcess).mock.calls[0]?.[2]?.env;
+      expect(childEnv).toMatchObject({
+        CLINE_ADAPTER_SECRET: "adapter-canary-123456789",
+        CLINE_SAFE_FLAG: "enabled"
+      });
+      if (process.env.PATH !== undefined) {
+        expect(Object.values(childEnv ?? {})).toContain(process.env.PATH);
+      }
+      expect(childEnv).not.toHaveProperty("TC_SERVER_SECRET");
+      expect(childEnv).not.toHaveProperty("OPENAI_API_KEY");
+
+      child.stdout.write(`${JSON.stringify({
+        type: "agent_event",
+        event: {
+          type: "content_start",
+          contentType: "text",
+          text: " server-canary-123456789 adapter-canary-123456789 ",
+          accumulated: " server-canary-123456789 adapter-canary-123456789 "
+        }
+      })}\n`);
+      child.stdout.write(`${JSON.stringify({
+        type: "run_result",
+        text: "server-canary-123456789 adapter-canary-123456789",
+        finishReason: "completed"
+      })}\n`);
+      child.emit("exit", 0, null);
+      await execution;
+
+      expect(JSON.stringify(emitted)).not.toMatch(/server-canary-123456789|adapter-canary-123456789/);
+      expect(emitted.find(event => event.type === "cline.message.delta")?.payload).toEqual({
+        delta: " [redacted] [redacted] ",
+        accumulated: " [redacted] [redacted] "
+      });
+      expect(emitted.find(event => event.type === "cline.run.finished")?.payload).toEqual({
+        text: "[redacted] [redacted]",
+        finishReason: "completed"
+      });
+    } finally {
+      if (previousServerSecret === undefined) delete process.env.TC_SERVER_SECRET;
+      else process.env.TC_SERVER_SECRET = previousServerSecret;
+      if (previousOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previousOpenAiKey;
+    }
+  });
+
+  it("does not resolve on done or run_result and resolves only after clean EOF", async () => {
     const transport = new InMemoryTransport();
     const adapter = new ClineCliAdapter({ transport });
     let settled = false;
@@ -269,6 +391,10 @@ describe("ClineCliAdapter", () => {
     expect(settled).toBe(false);
 
     transport.emit({ type: "run_result", text: "complete", finishReason: "completed" });
+    await nextTurn();
+    expect(settled).toBe(false);
+
+    transport.emitExit(0);
     await execution;
     expect(settled).toBe(true);
     expect(transport.sends).toEqual([]);
@@ -290,6 +416,31 @@ describe("ClineCliAdapter", () => {
     transport.emitExit(0);
 
     await expect(execution).rejects.toThrow(/before run_result.*code 0/i);
+  });
+
+  it("retains a fatal parse error that arrives after a completed run_result", async () => {
+    const transport = new InMemoryTransport();
+    const execution = new ClineCliAdapter({ transport }).execute(createContext());
+
+    transport.emit({ type: "run_result", text: "complete", finishReason: "completed" });
+    transport.emitParseError("{malformed", new SyntaxError("Unexpected end of JSON input"));
+    transport.emitExit(0);
+
+    await expect(execution).rejects.toThrow(/Unexpected end of JSON input/);
+  });
+
+  it("rejects malformed unterminated trailing JSON flushed at process exit", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const execution = new ClineCliAdapter({ spawnProcess }).execute(createContext());
+
+    child.stdout.write(`${JSON.stringify({
+      type: "run_result",
+      text: "complete",
+      finishReason: "completed"
+    })}\n{"unterminated"`);
+    child.emit("exit", 0, null);
+
+    await expect(execution).rejects.toThrow();
   });
 
   it("kills with SIGTERM and rejects with RunCancelledError on abort", async () => {
@@ -350,6 +501,7 @@ describe("ClineCliAdapter", () => {
       event: { type: "content_start", contentType: "text", text: "안녕", accumulated: "안녕" }
     });
     transport.emit({ type: "run_result", text: "complete", finishReason: "completed" });
+    transport.emitExit(0);
     await nextTurn();
     expect(settled).toBe(false);
 
@@ -424,6 +576,7 @@ describe("ClineCliAdapter", () => {
       finishReason: "completed",
       usage: { inputTokens: 50, outputTokens: 25 }
     });
+    transport.emitExit(0);
     await execution;
 
     const payloadByType = Object.fromEntries(emitted.map(event => [event.type, event.payload]));
@@ -470,6 +623,7 @@ describe("ClineCliAdapter", () => {
       text: "complete",
       finishReason: "completed"
     })}\n`);
+    child.emit("exit", 0, null);
     await execution;
 
     expect(spawnProcess).toHaveBeenCalledWith(
@@ -490,6 +644,7 @@ describe("ClineCliAdapter", () => {
       text: "complete",
       finishReason: "completed"
     })}\n`);
+    child.emit("exit", 0, null);
     await execution;
 
     expect(spawnProcess).toHaveBeenCalledWith(

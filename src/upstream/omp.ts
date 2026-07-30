@@ -87,6 +87,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
     const session: { transport: UpstreamTransport; dialog?: UpstreamDialog } = { transport };
     this.sessions.set(context.runId, session);
     const ordered = new OrderedUpstreamEvents(context, "omp-rpc-adapter");
+    let cancelCompletion: () => void = () => undefined;
     const completion = new Promise<void>((resolve, reject) => {
       let settled = false;
       const settleOnce = (callback: () => void) => {
@@ -94,6 +95,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
         settled = true;
         callback();
       };
+      cancelCompletion = () => settleOnce(() => reject(new RunCancelledError()));
       transport.onEvent(event => {
         const normalized = normalizeOmpEvent(event, nodeIdPrefix);
         const dialog = event.type === "extension_ui_request" ? dialogFromEvent(event) : dialogFromHubEvent(event);
@@ -116,6 +118,7 @@ export class OmpRpcAdapter implements PipelineRuntime {
     });
 
     const onAbort = () => {
+      cancelCompletion();
       try {
         transport.send({ id: `abort_${Date.now()}`, type: "abort" } satisfies UpstreamCommand);
       } catch {
@@ -125,11 +128,15 @@ export class OmpRpcAdapter implements PipelineRuntime {
     };
     context.signal.addEventListener("abort", onAbort, { once: true });
 
-    transport.send({
-      id: `prompt_${Date.now()}`,
-      type: "prompt",
-      message: context.prompt ?? this.options.initialMessage ?? "Execute the configured company skill pipeline and emit structured summaries."
-    } satisfies UpstreamCommand);
+    if (context.signal.aborted) {
+      onAbort();
+    } else {
+      transport.send({
+        id: `prompt_${Date.now()}`,
+        type: "prompt",
+        message: context.prompt ?? this.options.initialMessage ?? "Execute the configured company skill pipeline and emit structured summaries."
+      } satisfies UpstreamCommand);
+    }
 
     try {
       await completion;

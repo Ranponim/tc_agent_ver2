@@ -25,6 +25,7 @@ export interface UpstreamTransportOptions {
   args: string[];
   spawnProcess?: typeof spawn;
   env?: Record<string, string>;
+  inheritEnv?: boolean;
   cwd?: string;
   inheritStderr?: boolean;
   shell?: boolean;
@@ -35,10 +36,16 @@ export class StdioJsonlTransport implements UpstreamTransport {
   private readonly eventHandlers: Array<(event: UpstreamEvent) => void> = [];
   private readonly exitHandlers: Array<(info: { code: number | null; signal: NodeJS.Signals | null }) => void> = [];
   private readonly parseErrorHandlers: Array<(info: { line: string; error: Error }) => void> = [];
+  private readonly exitPromise: Promise<void>;
+  private resolveExit: () => void = () => undefined;
   private buffer = "";
+  private closing = false;
   private closed = false;
 
   public constructor(options: UpstreamTransportOptions) {
+    this.exitPromise = new Promise(resolve => {
+      this.resolveExit = resolve;
+    });
     const spawnProcess = options.spawnProcess ?? spawn;
     const stdio: ["pipe", "pipe", "pipe" | "inherit"] = ["pipe", "pipe", options.inheritStderr ? "inherit" : "pipe"];
     const useShellForWindowsShim = process.platform === "win32"
@@ -47,7 +54,9 @@ export class StdioJsonlTransport implements UpstreamTransport {
     const useShell = options.shell ?? useShellForWindowsShim;
     const spawnOptions: import("node:child_process").SpawnOptions = {
       stdio,
-      env: { ...process.env, ...(options.env ?? {}) },
+      env: options.inheritEnv === false
+        ? { ...(options.env ?? {}) }
+        : { ...process.env, ...(options.env ?? {}) },
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       shell: useShell
     };
@@ -71,10 +80,13 @@ export class StdioJsonlTransport implements UpstreamTransport {
       this.closed = true;
       this.flushBuffer();
       for (const handler of this.exitHandlers) handler({ code: code as number | null, signal: signal as NodeJS.Signals | null });
+      this.resolveExit();
     });
     child.once("error", error => {
+      if (this.closed) return;
       this.closed = true;
       for (const handler of this.parseErrorHandlers) handler({ line: "", error });
+      this.resolveExit();
     });
   }
 
@@ -114,10 +126,12 @@ export class StdioJsonlTransport implements UpstreamTransport {
 
   public async close(): Promise<void> {
     if (this.closed) return;
-    this.closed = true;
-    const stdin = this.child.stdin;
-    if (stdin) stdin.end();
-    await new Promise<void>(resolve => this.child.once("exit", () => resolve()));
+    if (!this.closing) {
+      this.closing = true;
+      const stdin = this.child.stdin;
+      if (stdin) stdin.end();
+    }
+    await this.exitPromise;
   }
 
   private handleChunk(chunk: string): void {

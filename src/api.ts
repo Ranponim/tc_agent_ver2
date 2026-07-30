@@ -2,7 +2,13 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { commandTypeSchema, createRunSchema, type CommandType, type RunMode } from "./contracts.js";
+import {
+  commandTypeSchema,
+  createRunSchema,
+  type CommandType,
+  type RunMode,
+  type RuntimeEvent
+} from "./contracts.js";
 import { BadRequestError, NotFoundError, RuntimeError, RuntimeManager } from "./runtime.js";
 import { type OracleAdvisor, type OracleQuestion } from "./oracle/index.js";
 
@@ -25,6 +31,49 @@ export interface BuildAppOptions {
 }
 
 const oracleQuestionSchema = z.enum(["approve", "reject", "modify", "review"]);
+
+export interface ReplaySafeStreamOptions {
+  after: number;
+  list: (after: number) => Promise<RuntimeEvent[]>;
+  subscribe: (listener: (event: RuntimeEvent) => void) => () => void;
+  send: (event: RuntimeEvent) => void;
+}
+
+export async function subscribeToReplaySafeStream(
+  options: ReplaySafeStreamOptions
+): Promise<() => void> {
+  let replaying = true;
+  let lastSent = options.after;
+  const buffered = new Map<number, RuntimeEvent>();
+  const deliver = (event: RuntimeEvent) => {
+    if (event.sequence <= lastSent) return;
+    lastSent = event.sequence;
+    options.send(event);
+  };
+  const unsubscribe = options.subscribe(event => {
+    if (replaying) {
+      buffered.set(event.sequence, event);
+      return;
+    }
+    deliver(event);
+  });
+  try {
+    const replay = await options.list(options.after);
+    for (const event of [...replay].sort((left, right) => left.sequence - right.sequence)) {
+      deliver(event);
+    }
+    while (buffered.size > 0) {
+      const batch = [...buffered.values()].sort((left, right) => left.sequence - right.sequence);
+      buffered.clear();
+      for (const event of batch) deliver(event);
+    }
+    replaying = false;
+    return unsubscribe;
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+}
 
 export async function buildApp(manager: RuntimeManager, options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
@@ -81,13 +130,11 @@ export async function buildApp(manager: RuntimeManager, options: BuildAppOptions
       "X-Accel-Buffering": "no"
     });
     let closed = false;
-    let lastSent = after;
-    const send = (event: { sequence: number; type: string; [key: string]: unknown }) => {
-      if (closed || event.sequence <= lastSent) return;
-      lastSent = event.sequence;
+    const send = (event: RuntimeEvent) => {
+      if (closed) return;
       response.write(`id: ${event.sequence}\nevent: runtime\ndata: ${JSON.stringify(event)}\n\n`);
     };
-    const unsubscribe = manager.subscribe(request.params.runId, send);
+    let unsubscribe: () => void = () => undefined;
     const close = () => {
       if (closed) return;
       closed = true;
@@ -96,7 +143,13 @@ export async function buildApp(manager: RuntimeManager, options: BuildAppOptions
     };
     request.raw.once("close", close);
     response.once("close", close);
-    for (const event of await manager.listEvents(request.params.runId, after)) send(event);
+    unsubscribe = await subscribeToReplaySafeStream({
+      after,
+      list: replayAfter => manager.listEvents(request.params.runId, replayAfter),
+      subscribe: listener => manager.subscribe(request.params.runId, listener),
+      send
+    });
+    if (closed) unsubscribe();
   });
 
   app.get<{ Params: { runId: string } }>("/runs/:runId/artifacts", async request => manager.listArtifacts(request.params.runId));

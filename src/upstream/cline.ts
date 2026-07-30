@@ -3,6 +3,12 @@ import { delimiter, dirname, resolve, sep } from "node:path";
 import type { EventInput, PipelineRuntime, RuntimeContext } from "../contracts.js";
 import { RunCancelledError } from "../runtime.js";
 import { OrderedUpstreamEvents } from "./ordered-events.js";
+import {
+  isSensitiveKey,
+  redactCredentialString,
+  redactCredentialValues,
+  sensitiveEnvironmentValues
+} from "./redact.js";
 import { summarizeUpstreamPayload } from "./summarize.js";
 import {
   StdioJsonlTransport,
@@ -26,6 +32,19 @@ export interface ClineCliAdapterOptions {
 }
 
 export function normalizeClineEvent(
+  event: UpstreamEvent,
+  nodeIdPrefix: string,
+  sensitiveValues: readonly string[] = []
+): NormalizedClineEvent | undefined {
+  const normalized = normalizeClineEventPayload(event, nodeIdPrefix);
+  if (!normalized) return undefined;
+  return {
+    ...normalized,
+    payload: redactCredentialValues(normalized.payload, sensitiveValues)
+  };
+}
+
+function normalizeClineEventPayload(
   event: UpstreamEvent,
   nodeIdPrefix: string
 ): NormalizedClineEvent | undefined {
@@ -126,11 +145,13 @@ export class ClineCliAdapter implements PipelineRuntime {
     if (this.options.cwd !== undefined) args.push("--cwd", this.options.cwd);
     args.push(prompt);
 
+    const configuredEnv = this.options.env ?? {};
+    const sensitiveValues = sensitiveEnvironmentValues({ ...process.env, ...configuredEnv });
     let transport: UpstreamTransport;
     if (this.options.transport) {
       transport = this.options.transport;
     } else {
-      const effectiveEnv = { ...process.env, ...(this.options.env ?? {}) };
+      const effectiveEnv = clineChildEnvironment(process.env, configuredEnv);
       const launch = this.options.spawnProcess
         ? { command: this.options.command ?? this.staticInfo.command, args }
         : await resolveSafeLaunch(this.options.command ?? this.staticInfo.command, args, effectiveEnv);
@@ -139,29 +160,20 @@ export class ClineCliAdapter implements PipelineRuntime {
         args: launch.args,
         spawnProcess: this.options.spawnProcess,
         inheritStderr: this.options.inheritStderr,
-        env: this.options.env,
+        env: effectiveEnv,
+        inheritEnv: false,
         cwd: this.options.cwd,
         shell: false
       });
     }
     const nodeIdPrefix = this.options.nodeIdPrefix ?? `${context.runId}_cline`;
-    const normalizedPayloads: unknown[] = [];
-    const orderedContext: RuntimeContext = {
-      ...context,
-      emit: input => {
-        if (input.type === "artifact.created") return context.emit(input);
-        const normalizedPayload = normalizedPayloads.shift();
-        return context.emit({
-          ...input,
-          payload: normalizedPayload === undefined ? input.payload : normalizedPayload
-        });
-      }
-    };
-    const ordered = new OrderedUpstreamEvents(orderedContext, "cline-cli-adapter");
+    const ordered = new OrderedUpstreamEvents(context, "cline-cli-adapter");
 
     type Outcome = { ok: true } | { ok: false; error: Error };
     let settle: ((outcome: Outcome) => void) | undefined;
     let settled = false;
+    let completedResult: Outcome | undefined;
+    let fatalParseError: Error | undefined;
     const completion = new Promise<Outcome>(resolve => {
       settle = outcome => {
         if (settled) return;
@@ -172,32 +184,55 @@ export class ClineCliAdapter implements PipelineRuntime {
     const settleOnce = (outcome: Outcome): void => settle?.(outcome);
 
     const unsubscribeEvent = transport.onEvent(event => {
-      const normalized = normalizeClineEvent(event, nodeIdPrefix);
+      const normalized = normalizeClineEvent(event, nodeIdPrefix, sensitiveValues);
       if (normalized) {
-        normalizedPayloads.push(normalized.payload);
         const queued = ordered.enqueue(queueSafeEvent(normalized), normalized);
         void queued.catch(error => settleOnce({ ok: false, error: asError(error) }));
       }
       if (event.type !== "run_result") return;
       if (event.finishReason === "completed") {
-        settleOnce({ ok: true });
+        completedResult = { ok: true };
       } else {
-        settleOnce({
+        completedResult = {
           ok: false,
-          error: new Error(`Cline run failed with finish reason '${stringValue(event.finishReason) ?? "unknown"}'`)
-        });
+          error: new Error(
+            `Cline run failed with finish reason '${redactCredentialString(
+              stringValue(event.finishReason) ?? "unknown",
+              sensitiveValues
+            )}'`
+          )
+        };
+        settleOnce(completedResult);
       }
     });
     const unsubscribeParseError = transport.onParseError(({ error }) => {
-      settleOnce({ ok: false, error });
+      fatalParseError = error;
+      settleOnce({ ok: false, error: fatalParseError });
     });
     const unsubscribeExit = transport.onExit(({ code, signal }) => {
-      settleOnce({
-        ok: false,
-        error: new Error(
-          `Cline exited before run_result with code ${code ?? "unknown"}${signal ? ` (${signal})` : ""}`
-        )
-      });
+      if (fatalParseError) {
+        settleOnce({ ok: false, error: fatalParseError });
+        return;
+      }
+      if (!completedResult) {
+        settleOnce({
+          ok: false,
+          error: new Error(
+            `Cline exited before run_result with code ${code ?? "unknown"}${signal ? ` (${signal})` : ""}`
+          )
+        });
+        return;
+      }
+      if (signal || (code !== 0 && code !== null)) {
+        settleOnce({
+          ok: false,
+          error: new Error(
+            `Cline exited after run_result with code ${code ?? "unknown"}${signal ? ` (${signal})` : ""}`
+          )
+        });
+        return;
+      }
+      settleOnce(completedResult);
     });
     const onAbort = () => {
       settleOnce({ ok: false, error: new RunCancelledError() });
@@ -227,6 +262,43 @@ function queueSafeEvent(normalized: NormalizedClineEvent): UpstreamEvent {
     return { type: "reasoning_redacted" };
   }
   return { type: normalized.type, ...payload };
+}
+
+const CLINE_PROCESS_ENV_KEYS = new Set([
+  "path",
+  "pathext",
+  "systemroot",
+  "windir",
+  "comspec",
+  "temp",
+  "tmp",
+  "tmpdir",
+  "home",
+  "userprofile",
+  "appdata",
+  "localappdata",
+  "lang",
+  "lc_all",
+  "lc_ctype",
+  "term",
+  "colorterm",
+  "shell",
+  "username",
+  "user",
+  "logname"
+]);
+
+function clineChildEnvironment(
+  processEnv: NodeJS.ProcessEnv,
+  configuredEnv: Record<string, string>
+): Record<string, string> {
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(processEnv)) {
+    if (value !== undefined && CLINE_PROCESS_ENV_KEYS.has(key.toLowerCase())) {
+      childEnv[key] = value;
+    }
+  }
+  return { ...childEnv, ...configuredEnv };
 }
 
 async function resolveSafeLaunch(
@@ -292,18 +364,6 @@ function sanitizeStructuredValue(value: unknown, depth = 0): unknown {
     key,
     isSensitiveKey(key) ? "[redacted]" : sanitizeStructuredValue(nested, depth + 1)
   ]));
-}
-
-function isSensitiveKey(key: string): boolean {
-  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return normalized === "env"
-    || normalized.includes("secret")
-    || normalized.includes("apikey")
-    || normalized.includes("token")
-    || normalized.includes("password")
-    || normalized.includes("credential")
-    || normalized === "authorization"
-    || normalized === "cookie";
 }
 
 function summarizeUsage(value: unknown): Record<string, unknown> | undefined {

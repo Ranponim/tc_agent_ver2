@@ -952,6 +952,28 @@ h2 {
   color: var(--success);
 }
 
+.live-usage {
+  border-left: 3px solid var(--primary);
+  background: color-mix(in srgb, var(--primary) 5%, var(--panel));
+}
+
+.live-usage-summary {
+  margin: 0;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.stream-warning {
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  border-radius: 8px;
+  padding: 9px 11px;
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 7%, var(--panel));
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
 .live-tool {
   border-left: 3px solid var(--primary);
 }
@@ -1052,6 +1074,8 @@ h2 {
 }
 
 .activity-event {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
   align-items: center;

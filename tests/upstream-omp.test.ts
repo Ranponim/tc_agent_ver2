@@ -7,11 +7,16 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { JsonlEventStore } from "../src/event-store.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
-import { RuntimeManager } from "../src/runtime.js";
-import { dialogFromHubEvent, responseForDecision } from "../src/upstream/dialog.js";
+import { RunCancelledError, RuntimeManager } from "../src/runtime.js";
+import {
+  approvalRequestForDialog,
+  dialogFromHubEvent,
+  responseForDecision
+} from "../src/upstream/dialog.js";
 import { OmpRpcAdapter, isHubWaitEvent, normalizeOmpEvent } from "../src/upstream/omp.js";
 import { InMemoryTransport } from "../src/upstream/transport.js";
 import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
+import { reduceRuntimeEvents } from "../dashboard/src/live-output.js";
 
 type WritableFakeChild = ChildProcess & { stdout: PassThrough };
 
@@ -47,6 +52,36 @@ function createSpawnStub() {
 }
 
 describe("OmpRpcAdapter", () => {
+  it("settles an active non-gate execution when it is cancelled", async () => {
+    const transport = new InMemoryTransport();
+    const controller = new AbortController();
+    const adapter = new OmpRpcAdapter({ transport });
+    const execution = adapter.execute({
+      runId: "run_cancel",
+      inputPath: "/tmp/sample.md",
+      signal: controller.signal,
+      emit: async input => ({
+        schemaVersion: 1,
+        eventId: "event_cancel",
+        runId: "run_cancel",
+        sequence: 1,
+        occurredAt: new Date().toISOString(),
+        ...input
+      }),
+      requestApproval: async () => ({ kind: "approved" })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    controller.abort();
+    const outcome = await Promise.race([
+      execution.then(() => "resolved", error => error instanceof RunCancelledError ? "cancelled" : "rejected"),
+      new Promise<string>(resolve => setTimeout(() => resolve("pending"), 50))
+    ]);
+
+    expect(outcome).toBe("cancelled");
+    expect(transport.sends.some(command => command.type === "abort")).toBe(true);
+  });
+
   it("normalizes OMP event types into the generic event envelope", () => {
     const normalized = normalizeOmpEvent({ type: "extension_ui_request", method: "confirm", title: "Confirm?" }, "node_x");
     expect(normalized).toEqual({
@@ -80,10 +115,13 @@ describe("OmpRpcAdapter", () => {
       method: "confirm",
       source: "hub"
     });
+    expect(approvalRequestForDialog(dialog!)).toMatchObject({
+      editableFields: ["response"]
+    });
     expect(isHubWaitEvent({ ...event, type: "tool_execution_update" })).toBe(false);
 
     expect(responseForDecision(dialog!, { kind: "approved" })).toMatchObject({ type: "steer", message: "Approved" });
-    expect(responseForDecision(dialog!, { kind: "modified", patch: { confirm: "Use the safe path" } }))
+    expect(responseForDecision(dialog!, { kind: "modified", patch: { response: "Use the safe path" } }))
       .toMatchObject({ type: "steer", message: "Use the safe path" });
     expect(responseForDecision(dialog!, { kind: "modified", patch: {} }))
       .toMatchObject({ type: "steer", message: "Approved with modifications" });
@@ -165,6 +203,49 @@ describe("OmpRpcAdapter", () => {
     expect(types).toContain("omp.tool.started");
     expect(types).toContain("omp.message.updated");
     expect(types).toContain("omp.agent.finished");
+  });
+
+  it("preserves exact long Unicode stream deltas and authoritative content through projection", async () => {
+    const transport = new InMemoryTransport();
+    const adapter = new OmpRpcAdapter({ transport, nodeIdPrefix: "run_exact_omp" });
+    const emitted: RuntimeEvent[] = [];
+    const delta = ` 시작\n${"한글🙂".repeat(240)}\n `;
+    const authoritative = `${delta}끝\n`;
+    const context: RuntimeContext = {
+      runId: "run_exact",
+      inputPath: "/tmp/sample.md",
+      signal: new AbortController().signal,
+      emit: async input => {
+        const event: RuntimeEvent = {
+          schemaVersion: 1,
+          eventId: `event_${emitted.length + 1}`,
+          runId: "run_exact",
+          sequence: emitted.length + 1,
+          occurredAt: new Date().toISOString(),
+          ...input
+        };
+        emitted.push(event);
+        return event;
+      },
+      requestApproval: async () => ({ kind: "approved" })
+    };
+    const execution = adapter.execute(context);
+    await new Promise(resolve => setImmediate(resolve));
+
+    transport.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta }
+    });
+    transport.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_end", content: authoritative }
+    });
+    transport.emit({ type: "agent_end" });
+    await execution;
+
+    expect((emitted[0]?.payload as Record<string, unknown>).delta).toBe(delta);
+    expect((emitted[1]?.payload as Record<string, unknown>).content).toBe(authoritative);
+    expect(reduceRuntimeEvents(emitted).messages[0]?.content).toBe(authoritative);
   });
 
   it("integrates with RuntimeManager.createRun and survives a fake transcript", async () => {

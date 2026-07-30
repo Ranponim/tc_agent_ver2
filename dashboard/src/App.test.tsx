@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import type { RunSummary, RuntimeEvent } from "./types";
+import type { RunMode, RunSummary, RuntimeEvent } from "./types";
 
 const api = vi.hoisted(() => ({
   listRuns: vi.fn(),
@@ -142,6 +142,34 @@ describe("Runtime Observatory", () => {
     expect((await screen.findAllByText("run_demo")).length).toBeGreaterThan(0);
   });
 
+  it("starts a Cline CLI run advertised by runtime metadata", async () => {
+    const clineMode: RunMode = "cline-cli";
+    api.getRuntimeInfo.mockResolvedValue({
+      modes: [
+        { mode: "test", source: "default", enabled: true },
+        { mode: clineMode, source: "configured", enabled: true }
+      ],
+      defaultMode: "test",
+      llm: { id: "mock", displayName: "Mock (offline)", model: "mock-oracle" }
+    });
+    api.createRun.mockResolvedValue({
+      ...runSummary("run_cline"),
+      mode: clineMode
+    });
+
+    render(<App />);
+    expect(await screen.findByText("No runs yet.")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /\+ NEW RUN/i })[0]);
+    fireEvent.change(screen.getByRole("combobox", { name: /runtime mode/i }), {
+      target: { value: clineMode }
+    });
+    fireEvent.click(screen.getByRole("button", { name: /START CLINE-CLI/i }));
+
+    await waitFor(() => {
+      expect(api.createRun).toHaveBeenCalledWith(undefined, clineMode, undefined);
+    });
+  });
+
   it("projects streamed content into Live Output and filters the Activity Log", async () => {
     const run = runSummary("run_demo");
     api.listRuns.mockResolvedValue([run]);
@@ -194,6 +222,7 @@ describe("Runtime Observatory", () => {
     });
     expect(within(liveOutput).getByText("Authoritative hello")).toBeInTheDocument();
     expect(within(liveOutput).queryByText("Hello")).not.toBeInTheDocument();
+    expect(within(liveOutput).getByRole("status")).toHaveTextContent(/content mismatch/i);
 
     fireEvent.click(within(activityLog).getByRole("button", { name: /cline\.tool\.started/i }));
     expect(screen.getByTestId("event-type")).toHaveTextContent("cline.tool.started");
@@ -249,6 +278,52 @@ describe("Runtime Observatory", () => {
 
     expect(within(activityLog).getByText("vendor.raw.0")).toBeInTheDocument();
     expect(within(activityLog).getByText("vendor.raw.100")).toBeInTheDocument();
+  });
+
+  it("renders message-tool-message chronology, usage, and one reconciled final answer", async () => {
+    const run = runSummary("run_demo");
+    api.listRuns.mockResolvedValue([run]);
+    api.getRun.mockResolvedValue(run);
+    api.getEvents.mockResolvedValue([
+      runtimeEvent("evt_message_1", 1, "pi.message.updated", {
+        type: "text_end",
+        content: "before tool"
+      }, "pi-message"),
+      runtimeEvent("evt_tool_1", 2, "pi.tool.started", {
+        toolCallId: "tool-1",
+        toolName: "read_file"
+      }, "pi-tool"),
+      runtimeEvent("evt_tool_2", 3, "pi.tool.finished", {
+        toolCallId: "tool-1",
+        output: "contents"
+      }, "pi-tool"),
+      runtimeEvent("evt_message_2", 4, "pi.message.updated", {
+        type: "text_end",
+        content: "final answer"
+      }, "pi-message"),
+      runtimeEvent("evt_usage", 5, "pi.usage", {
+        usage: { inputTokens: 12, outputTokens: 7 }
+      }, "pi-usage"),
+      runtimeEvent("evt_agent_end", 6, "pi.agent.finished", {
+        text: "final answer",
+        usage: { inputTokens: 12, outputTokens: 7 }
+      }, "pi-agent"),
+      runtimeEvent("evt_run_end", 7, "run.finished", {
+        finalAnswer: "final answer"
+      }, "run")
+    ]);
+
+    render(<App />);
+    await waitFor(() => expect(api.openRunStream).toHaveBeenCalledOnce());
+    const liveOutput = screen.getByRole("region", { name: "Live Output" });
+    const labels = Array.from(
+      liveOutput.querySelectorAll<HTMLElement>(".live-record"),
+      element => element.getAttribute("aria-label")
+    );
+
+    expect(labels).toEqual(["Message", "Tool", "Message", "Usage"]);
+    expect(within(liveOutput).getByText(/12 input/i)).toBeInTheDocument();
+    expect(within(liveOutput).getAllByText("final answer")).toHaveLength(1);
   });
 
   it("prepends a newly created run without reordering existing runs", async () => {
@@ -318,6 +393,41 @@ describe("Runtime Observatory", () => {
       "run_demo",
       "modify",
       expect.objectContaining({ payload: { patch: { input: "SELECT id" } } })
+    ));
+  });
+
+  it("renders a hub response field as free text and submits the exact modification", async () => {
+    const approvalRun: RunSummary = {
+      ...runSummary("run_demo"),
+      mode: "omp-rpc",
+      status: "waiting_approval",
+      approval: {
+        approvalId: "approval_hub",
+        subject: "Approval required",
+        reason: "Agent is waiting for operator approval",
+        evidence: [],
+        editableFields: ["response"],
+        requestedAt: new Date().toISOString()
+      }
+    };
+    api.listRuns.mockResolvedValue([approvalRun]);
+    api.getRun.mockResolvedValue(approvalRun);
+    api.getEvents.mockResolvedValue([
+      runtimeEvent("evt_hub_approval", 2, "approval.requested", approvalRun.approval)
+    ]);
+    api.sendCommand.mockResolvedValue(approvalRun);
+
+    render(<App />);
+    const field = await screen.findByRole("textbox", { name: "RESPONSE" });
+    fireEvent.change(field, { target: { value: "Use the safe path exactly" } });
+    fireEvent.click(screen.getByRole("button", { name: "MODIFY" }));
+
+    await waitFor(() => expect(api.sendCommand).toHaveBeenCalledWith(
+      "run_demo",
+      "modify",
+      expect.objectContaining({
+        payload: { patch: { response: "Use the safe path exactly" } }
+      })
     ));
   });
 });
