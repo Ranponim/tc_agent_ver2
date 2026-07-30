@@ -27,6 +27,7 @@ export interface UpstreamTransportOptions {
   env?: Record<string, string>;
   cwd?: string;
   inheritStderr?: boolean;
+  shell?: boolean;
 }
 
 export class StdioJsonlTransport implements UpstreamTransport {
@@ -43,11 +44,12 @@ export class StdioJsonlTransport implements UpstreamTransport {
     const useShellForWindowsShim = process.platform === "win32"
       && !/\.(cmd|bat|exe)$/i.test(options.command)
       && !/[\\/]/.test(options.command);
+    const useShell = options.shell ?? useShellForWindowsShim;
     const spawnOptions: import("node:child_process").SpawnOptions = {
       stdio,
       env: { ...process.env, ...(options.env ?? {}) },
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      ...(useShellForWindowsShim ? { shell: true } : {})
+      shell: useShell
     };
     const child = spawnProcess(options.command, options.args, spawnOptions);
     this.child = child;
@@ -71,6 +73,7 @@ export class StdioJsonlTransport implements UpstreamTransport {
       for (const handler of this.exitHandlers) handler({ code: code as number | null, signal: signal as NodeJS.Signals | null });
     });
     child.once("error", error => {
+      this.closed = true;
       for (const handler of this.parseErrorHandlers) handler({ line: "", error });
     });
   }
@@ -206,7 +209,7 @@ export class InMemoryTransport implements UpstreamTransport {
   }
 }
 
-export type UpstreamAdapterId = "omp-rpc" | "pi-rpc";
+export type UpstreamAdapterId = "omp-rpc" | "pi-rpc" | "cline-cli";
 
 export interface UpstreamAdapterInfo {
   id: UpstreamAdapterId;

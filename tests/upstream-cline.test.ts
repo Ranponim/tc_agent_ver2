@@ -1,0 +1,377 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
+import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
+import { RunCancelledError } from "../src/runtime.js";
+import { ClineCliAdapter, normalizeClineEvent } from "../src/upstream/cline.js";
+import { InMemoryTransport } from "../src/upstream/transport.js";
+
+type WritableFakeChild = ChildProcess & { stdout: PassThrough };
+
+function createContext(
+  signal: AbortSignal = new AbortController().signal,
+  emit: (input: EventInput) => Promise<RuntimeEvent> = async input => ({
+    schemaVersion: 1,
+    eventId: "event_1",
+    runId: "run_cline",
+    sequence: 1,
+    occurredAt: new Date().toISOString(),
+    ...input
+  })
+): RuntimeContext {
+  return {
+    runId: "run_cline",
+    inputPath: "/tmp/input.md",
+    prompt: "Review the repository",
+    signal,
+    emit,
+    requestApproval: async () => ({ kind: "approved" })
+  };
+}
+
+function createSpawnStub() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: vi.fn()
+  }) as unknown as WritableFakeChild;
+  child.stdin?.once("finish", () => child.emit("exit", 0, null));
+  return {
+    child,
+    spawnProcess: vi.fn(() => child) as unknown as typeof spawn
+  };
+}
+
+function createSpawnErrorStub() {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: null,
+    stdout: null,
+    stderr: null,
+    kill: vi.fn()
+  }) as unknown as ChildProcess;
+  const spawnProcess = vi.fn(() => {
+    setImmediate(() => child.emit("error", new Error("spawn ENOENT")));
+    return child;
+  }) as unknown as typeof spawn;
+  return { spawnProcess };
+}
+
+async function nextTurn(): Promise<void> {
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+describe("normalizeClineEvent", () => {
+  it.each([
+    {
+      name: "reasoning delta",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_start",
+          contentType: "reasoning",
+          reasoning: "private chain of thought",
+          accumulated: "private chain of thought"
+        }
+      },
+      type: "cline.thinking.delta",
+      payload: { reasoning: "[redacted]" }
+    },
+    {
+      name: "reasoning end",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_end",
+          contentType: "reasoning",
+          reasoning: "private completed thought"
+        }
+      },
+      type: "cline.thinking.finished",
+      payload: { reasoning: "[redacted]" }
+    },
+    {
+      name: "message delta",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_start",
+          contentType: "text",
+          text: "안녕",
+          accumulated: "안녕"
+        }
+      },
+      type: "cline.message.delta",
+      payload: { delta: "안녕", accumulated: "안녕" }
+    },
+    {
+      name: "message end",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_end",
+          contentType: "text",
+          text: "안녕하세요"
+        }
+      },
+      type: "cline.message.finished",
+      payload: { content: "안녕하세요" }
+    },
+    {
+      name: "tool start",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_start",
+          contentType: "tool",
+          toolName: "read_file",
+          input: { path: "README.md" }
+        }
+      },
+      type: "cline.tool.started",
+      payload: { toolName: "read_file", input: { path: "README.md" } }
+    },
+    {
+      name: "tool end",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "content_end",
+          contentType: "tool",
+          output: "file contents",
+          durationMs: 41
+        }
+      },
+      type: "cline.tool.finished",
+      payload: { output: "file contents", durationMs: 41 }
+    },
+    {
+      name: "usage",
+      event: {
+        type: "agent_event",
+        event: {
+          type: "usage",
+          usage: { inputTokens: 12, outputTokens: 8, nested: { secret: "drop" } }
+        }
+      },
+      type: "cline.usage",
+      payload: { usage: { inputTokens: 12, outputTokens: 8 } }
+    },
+    {
+      name: "done",
+      event: { type: "agent_event", event: { type: "done" } },
+      type: "cline.agent.done",
+      payload: {}
+    },
+    {
+      name: "lifecycle start",
+      event: { type: "hook_event", event: { type: "agent_start" } },
+      type: "cline.agent.started",
+      payload: {}
+    },
+    {
+      name: "lifecycle end",
+      event: { type: "hook_event", event: { type: "agent_end" } },
+      type: "cline.agent.finished",
+      payload: {}
+    },
+    {
+      name: "run result",
+      event: {
+        type: "run_result",
+        text: "Repository review complete",
+        finishReason: "completed",
+        usage: { inputTokens: 20, outputTokens: 10, raw: { secret: "drop" } }
+      },
+      type: "cline.run.finished",
+      payload: {
+        text: "Repository review complete",
+        finishReason: "completed",
+        usage: { inputTokens: 20, outputTokens: 10 }
+      }
+    }
+  ])("normalizes $name without copying unknown raw fields", ({ event, type, payload }) => {
+    const normalized = normalizeClineEvent(event, "node_cline");
+
+    expect(normalized).toMatchObject({ type, payload });
+    expect(JSON.stringify(normalized)).not.toContain("secret");
+    expect(JSON.stringify(normalized)).not.toContain("private chain of thought");
+    expect(JSON.stringify(normalized)).not.toContain("private completed thought");
+  });
+
+  it("ignores unknown outer and nested event discriminators", () => {
+    expect(normalizeClineEvent({ type: "diagnostic", raw: "do not copy" }, "node")).toBeUndefined();
+    expect(normalizeClineEvent({ type: "agent_event", event: { type: "unknown" } }, "node")).toBeUndefined();
+    expect(normalizeClineEvent({
+      type: "agent_event",
+      event: { type: "content_start", contentType: "image", data: "raw" }
+    }, "node")).toBeUndefined();
+    expect(normalizeClineEvent({ type: "hook_event", event: { type: "unknown" } }, "node")).toBeUndefined();
+  });
+});
+
+describe("ClineCliAdapter", () => {
+  it("does not resolve on done and resolves only after a completed run_result", async () => {
+    const transport = new InMemoryTransport();
+    const adapter = new ClineCliAdapter({ transport });
+    let settled = false;
+    const execution = adapter.execute(createContext()).finally(() => {
+      settled = true;
+    });
+
+    transport.emit({ type: "agent_event", event: { type: "done" } });
+    await nextTurn();
+    expect(settled).toBe(false);
+
+    transport.emit({ type: "run_result", text: "complete", finishReason: "completed" });
+    await execution;
+    expect(settled).toBe(true);
+    expect(transport.sends).toEqual([]);
+  });
+
+  it("rejects a non-completed run result", async () => {
+    const transport = new InMemoryTransport();
+    const execution = new ClineCliAdapter({ transport }).execute(createContext());
+
+    transport.emit({ type: "run_result", text: "partial", finishReason: "timeout" });
+
+    await expect(execution).rejects.toThrow(/finish reason.*timeout/i);
+  });
+
+  it("rejects exit before run_result even when the exit code is zero", async () => {
+    const transport = new InMemoryTransport();
+    const execution = new ClineCliAdapter({ transport }).execute(createContext());
+
+    transport.emitExit(0);
+
+    await expect(execution).rejects.toThrow(/before run_result.*code 0/i);
+  });
+
+  it("kills with SIGTERM and rejects with RunCancelledError on abort", async () => {
+    const transport = new InMemoryTransport();
+    const controller = new AbortController();
+    const execution = new ClineCliAdapter({ transport }).execute(createContext(controller.signal));
+
+    controller.abort();
+
+    await expect(execution).rejects.toBeInstanceOf(RunCancelledError);
+    expect(transport.kills).toEqual(["SIGTERM"]);
+    expect(transport.sends).toEqual([]);
+  });
+
+  it("preserves cancellation when kill synchronously emits process exit", async () => {
+    class SynchronousExitTransport extends InMemoryTransport {
+      public override kill(signal: NodeJS.Signals = "SIGTERM"): void {
+        super.kill(signal);
+        this.emitExit(null, signal);
+      }
+    }
+    const transport = new SynchronousExitTransport();
+    const controller = new AbortController();
+    const execution = new ClineCliAdapter({ transport }).execute(createContext(controller.signal));
+
+    controller.abort();
+
+    await expect(execution).rejects.toBeInstanceOf(RunCancelledError);
+    expect(transport.kills).toEqual(["SIGTERM"]);
+  });
+
+  it("drains queued normalized events before resolving", async () => {
+    const transport = new InMemoryTransport();
+    let releaseFirstEmit: (() => void) | undefined;
+    const firstEmitGate = new Promise<void>(resolve => {
+      releaseFirstEmit = resolve;
+    });
+    const emitted: EventInput[] = [];
+    const emit = async (input: EventInput): Promise<RuntimeEvent> => {
+      if (input.type === "cline.message.delta") await firstEmitGate;
+      emitted.push(input);
+      return {
+        schemaVersion: 1,
+        eventId: `event_${emitted.length}`,
+        runId: "run_cline",
+        sequence: emitted.length,
+        occurredAt: new Date().toISOString(),
+        ...input
+      };
+    };
+    let settled = false;
+    const execution = new ClineCliAdapter({ transport }).execute(createContext(undefined, emit)).finally(() => {
+      settled = true;
+    });
+
+    transport.emit({
+      type: "agent_event",
+      event: { type: "content_start", contentType: "text", text: "안녕", accumulated: "안녕" }
+    });
+    transport.emit({ type: "run_result", text: "complete", finishReason: "completed" });
+    await nextTurn();
+    expect(settled).toBe(false);
+
+    releaseFirstEmit?.();
+    await execution;
+    expect(emitted.map(event => event.type)).toEqual([
+      "cline.message.delta",
+      "cline.run.finished"
+    ]);
+  });
+
+  it("spawns each run with JSON, auto-approval, timeout, cwd, and the prompt", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const adapter = new ClineCliAdapter({
+      command: "cline",
+      cwd: "/workspace",
+      spawnProcess
+    });
+    const execution = adapter.execute(createContext());
+
+    child.stdout.write(`${JSON.stringify({
+      type: "run_result",
+      text: "complete",
+      finishReason: "completed"
+    })}\n`);
+    await execution;
+
+    expect(spawnProcess).toHaveBeenCalledWith(
+      "cline",
+      ["--json", "--yolo", "--timeout", "600", "--cwd", "/workspace", "Review the repository"],
+      expect.objectContaining({ cwd: "/workspace" })
+    );
+  });
+
+  it("keeps shell metacharacters inside one prompt argument without enabling a shell", async () => {
+    const { child, spawnProcess } = createSpawnStub();
+    const context = createContext();
+    context.prompt = "Review & echo INJECTED | type secrets > stolen.txt %PATH% \"quoted\"";
+    const execution = new ClineCliAdapter({ spawnProcess }).execute(context);
+
+    child.stdout.write(`${JSON.stringify({
+      type: "run_result",
+      text: "complete",
+      finishReason: "completed"
+    })}\n`);
+    await execution;
+
+    expect(spawnProcess).toHaveBeenCalledWith(
+      "cline",
+      [
+        "--json",
+        "--yolo",
+        "--timeout",
+        "600",
+        "Review & echo INJECTED | type secrets > stolen.txt %PATH% \"quoted\""
+      ],
+      expect.objectContaining({ shell: false })
+    );
+  });
+
+  it("rejects when the Cline process cannot be spawned", async () => {
+    const { spawnProcess } = createSpawnErrorStub();
+
+    await expect(new ClineCliAdapter({
+      command: "Z:\\missing\\cline.exe",
+      spawnProcess
+    }).execute(createContext())).rejects.toThrow("spawn ENOENT");
+  });
+});

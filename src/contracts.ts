@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const runModeSchema = z.enum(["test", "omp-rpc", "pi-rpc"]);
+export const runModeSchema = z.enum(["test", "omp-rpc", "pi-rpc", "cline-cli"]);
 export type RunMode = z.infer<typeof runModeSchema>;
 
 export const runStatusSchema = z.enum([

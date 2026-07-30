@@ -8,14 +8,15 @@ import { RuntimeManager, BadRequestError } from "../src/runtime.js";
 import { createUpstreamAdapter, listUpstreamAdapters } from "../src/upstream/index.js";
 
 describe("upstream factory + RuntimeManager mode dispatch", () => {
-  it("lists omp and pi adapter info", () => {
+  it("lists omp, pi, and cline adapter info", () => {
     const infos = listUpstreamAdapters();
-    expect(infos.map(info => info.id)).toEqual(["omp-rpc", "pi-rpc"]);
+    expect(infos.map(info => info.id)).toEqual(["omp-rpc", "pi-rpc", "cline-cli"]);
   });
 
   it("creates the right adapter per mode id", () => {
     expect(createUpstreamAdapter("omp-rpc").constructor.name).toBe("OmpRpcAdapter");
     expect(createUpstreamAdapter("pi-rpc").constructor.name).toBe("PiRpcAdapter");
+    expect(createUpstreamAdapter("cline-cli").constructor.name).toBe("ClineCliAdapter");
   });
 
   it("rejects unknown mode ids at createRun time with a useful message", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandSchema, eventInputSchema } from "../src/contracts.js";
+import { commandSchema, eventInputSchema, runModeSchema } from "../src/contracts.js";
 
 describe("runtime contracts", () => {
   it("accepts a versioned event input with a DAG relationship", () => {
@@ -23,5 +23,9 @@ describe("runtime contracts", () => {
       type: "approval.approve",
       actor: { id: "operator-1", role: "reviewer" }
     })).toThrow();
+  });
+
+  it("accepts cline-cli as a runtime mode", () => {
+    expect(runModeSchema.parse("cline-cli")).toBe("cline-cli");
   });
 });
