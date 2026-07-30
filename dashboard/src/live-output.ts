@@ -73,6 +73,29 @@ export function appendRuntimeEvent(
   return accumulator.snapshot(false);
 }
 
+export function isMeaningfulLiveItem(item: LiveOutputItem): boolean {
+  if (item.kind === "thinking" || item.kind === "message" || item.kind === "final") {
+    return item.content.trim().length > 0;
+  }
+  if (item.kind === "tool") {
+    return item.status === "running"
+      || hasMeaningfulValue(item.input)
+      || hasMeaningfulValue(item.output)
+      || item.durationMs !== undefined;
+  }
+  return true;
+}
+
+function hasMeaningfulValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.some(hasMeaningfulValue);
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).some(hasMeaningfulValue);
+  }
+  return true;
+}
+
 export function activityEvents(events: RuntimeEvent[]): RuntimeEvent[] {
   return events.filter(event => isActivityType(event.type));
 }

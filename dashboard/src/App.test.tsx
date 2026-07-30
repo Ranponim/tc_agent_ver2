@@ -197,11 +197,15 @@ describe("Runtime Observatory", () => {
     await waitFor(() => expect(api.openRunStream).toHaveBeenCalledOnce());
     const liveOutput = screen.getByRole("region", { name: "Live Output" });
     const activityLog = screen.getByRole("region", { name: "Activity Log" });
+    expect(liveOutput.parentElement).toHaveClass("center-column");
+    expect(liveOutput.previousElementSibling).toHaveClass("graph-panel");
     expect(within(liveOutput).getAllByRole("article", { name: "Message" })).toHaveLength(1);
     expect(within(liveOutput).getByText("Hel")).toBeInTheDocument();
     expect(within(liveOutput).queryByText("[redacted]")).not.toBeInTheDocument();
     expect(within(liveOutput).getByText("read_file")).toBeInTheDocument();
     expect(within(liveOutput).getByText("Finished result")).toBeInTheDocument();
+    expect(within(activityLog).queryByRole("switch", { name: "Raw events" })).not.toBeInTheDocument();
+    fireEvent.click(within(activityLog).getByRole("button", { name: /Activity Log/i }));
     expect(within(activityLog).queryByText("cline.message.delta")).not.toBeInTheDocument();
     expect(within(activityLog).getByText("cline.tool.started")).toBeInTheDocument();
     expect(within(activityLog).getByText("cline.tool.finished")).toBeInTheDocument();
@@ -226,6 +230,8 @@ describe("Runtime Observatory", () => {
 
     fireEvent.click(within(activityLog).getByRole("button", { name: /cline\.tool\.started/i }));
     expect(screen.getByTestId("event-type")).toHaveTextContent("cline.tool.started");
+    expect(within(activityLog).getByRole("region", { name: /cline\.tool\.started details/i }))
+      .toHaveTextContent("README.md");
 
     const rawEvents = screen.getByRole("switch", { name: "Raw events" });
     expect(rawEvents).toHaveAttribute("aria-checked", "false");
@@ -274,7 +280,8 @@ describe("Runtime Observatory", () => {
     const activityLog = screen.getByRole("region", { name: "Activity Log" });
     expect(within(activityLog).queryByText("vendor.raw.0")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("switch", { name: "Raw events" }));
+    fireEvent.click(within(activityLog).getByRole("button", { name: /Activity Log/i }));
+    fireEvent.click(within(activityLog).getByRole("switch", { name: "Raw events" }));
 
     expect(within(activityLog).getByText("vendor.raw.0")).toBeInTheDocument();
     expect(within(activityLog).getByText("vendor.raw.100")).toBeInTheDocument();
@@ -324,6 +331,27 @@ describe("Runtime Observatory", () => {
     expect(labels).toEqual(["Message", "Tool", "Message", "Usage"]);
     expect(within(liveOutput).getByText(/12 input/i)).toBeInTheDocument();
     expect(within(liveOutput).getAllByText("final answer")).toHaveLength(1);
+  });
+
+  it("hides completed tools that have no meaningful details", async () => {
+    const run = runSummary("run_demo");
+    api.listRuns.mockResolvedValue([run]);
+    api.getRun.mockResolvedValue(run);
+    api.getEvents.mockResolvedValue([
+      runtimeEvent("evt_tool_1", 1, "cline.tool.started", {
+        toolCallId: "empty-tool",
+        toolName: "read"
+      }, "cline-tool"),
+      runtimeEvent("evt_tool_2", 2, "cline.tool.finished", {
+        toolCallId: "empty-tool"
+      }, "cline-tool")
+    ]);
+
+    render(<App />);
+    await waitFor(() => expect(api.openRunStream).toHaveBeenCalledOnce());
+
+    expect(within(screen.getByRole("region", { name: "Live Output" })).queryByText("read"))
+      .not.toBeInTheDocument();
   });
 
   it("prepends a newly created run without reordering existing runs", async () => {

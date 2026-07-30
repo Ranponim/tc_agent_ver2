@@ -16,6 +16,7 @@ import {
 import {
   activityEvents,
   createLiveOutputProjection,
+  isMeaningfulLiveItem,
   projectRuntimeEvents
 } from "./live-output";
 import type {
@@ -118,6 +119,8 @@ export default function App() {
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo>();
   const [showNewRunPicker, setShowNewRunPicker] = useState(false);
   const [showRawEvents, setShowRawEvents] = useState(false);
+  const [activityExpanded, setActivityExpanded] = useState(false);
+  const [expandedActivityEventId, setExpandedActivityEventId] = useState<string>();
   const [pickerMode, setPickerMode] = useState<RunMode>("test");
   const [pickerPrompt, setPickerPrompt] = useState("");
   const [oracleAdvice, setOracleAdvice] = useState<OracleAdvice>();
@@ -196,6 +199,9 @@ export default function App() {
     setOracleAdvice(undefined);
     setSelectedEventId(undefined);
     setSelectedNodeId(undefined);
+    setActivityExpanded(false);
+    setExpandedActivityEventId(undefined);
+    setShowRawEvents(false);
     hasManualSelection.current = false;
     void Promise.all([getRun(selectedRunId), getEvents(selectedRunId), getArtifacts(selectedRunId)])
       .then(([run, initialEvents, initialArtifacts]) => {
@@ -379,10 +385,32 @@ export default function App() {
           {loading ? <div className="empty-state">Loading runtime index…</div> : runs.length === 0 ? <div className="empty-state"><span className="empty-icon">◇</span><p>No runs yet.</p><small>Start a run to materialize the execution graph.</small></div> : <div className="run-list">{runs.map(run => <button className={`run-card ${run.runId === selectedRunId ? "is-selected" : ""}`} key={run.runId} onClick={() => setSelectedRunId(run.runId)}><span className={`status-dot status-${run.status}`} /><span className="run-card-main"><strong>{run.runId}</strong><small>{run.mode.toUpperCase()} · {formatTime(run.startedAt)}</small></span><span className={`status-label status-text-${run.status}`}>{statusLabel(run.status)}</span></button>)}</div>}
         </aside>
 
-        <section className="panel graph-panel">
-          <div className="panel-heading"><div><p className="eyebrow">Execution Graph</p><h2>{selectedRun ? selectedRun.runId : "Select a run"}</h2></div>{selectedRun ? <span className={`state-chip state-${selectedRun.status}`}>{statusLabel(selectedRun.status)}</span> : null}</div>
-          {selectedRun ? <div className="graph-content"><div className="graph-meta"><span><b>INPUT</b> {selectedRun.inputPath}</span><span><b>MODE</b> {selectedRun.mode}</span><span><b>SEQ</b> {(events.at(-1)?.sequence ?? 0).toString().padStart(3, "0")}</span>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <span className="graph-artifact-pill" data-testid="run-artifact-count">↓ {selectedRun.artifacts.length} artifact{selectedRun.artifacts.length === 1 ? "" : "s"}</span> : null}</div>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <RunArtifactStrip artifacts={selectedRun.artifacts} /> : null}<div className="tree">{treeNodes.length === 0 ? <div className="empty-state">Waiting for runtime events…</div> : treeNodes.map(node => <button key={node.nodeId} className={`tree-node depth-${nodeDepth(node, treeNodes)} ${node.nodeId === selectedNodeId ? "is-selected" : ""}`} onClick={() => { setSelectedNodeId(node.nodeId); setSelectedEventId(node.lastEvent.eventId); hasManualSelection.current = true; }}><span className={`node-state node-${node.status}`} /> <span className="tree-label">{node.label}</span><span className="tree-count">{node.eventCount.toString().padStart(2, "0")}</span></button>)}</div></div> : <div className="empty-state graph-empty"><span className="empty-icon">⌁</span><p>Select an execution</p><small>The graph and event stream will appear here.</small></div>}
-        </section>
+        <div className="center-column">
+          <section className="panel graph-panel">
+            <div className="panel-heading"><div><p className="eyebrow">Execution Graph</p><h2>{selectedRun ? selectedRun.runId : "Select a run"}</h2></div>{selectedRun ? <span className={`state-chip state-${selectedRun.status}`}>{statusLabel(selectedRun.status)}</span> : null}</div>
+            {selectedRun ? <div className="graph-content"><div className="graph-meta"><span><b>INPUT</b> {selectedRun.inputPath}</span><span><b>MODE</b> {selectedRun.mode}</span><span><b>SEQ</b> {(events.at(-1)?.sequence ?? 0).toString().padStart(3, "0")}</span>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <span className="graph-artifact-pill" data-testid="run-artifact-count">↓ {selectedRun.artifacts.length} artifact{selectedRun.artifacts.length === 1 ? "" : "s"}</span> : null}</div>{selectedRun.artifacts && selectedRun.artifacts.length > 0 ? <RunArtifactStrip artifacts={selectedRun.artifacts} /> : null}<div className="tree">{treeNodes.length === 0 ? <div className="empty-state">Waiting for runtime events…</div> : treeNodes.map(node => <button key={node.nodeId} className={`tree-node depth-${nodeDepth(node, treeNodes)} ${node.nodeId === selectedNodeId ? "is-selected" : ""}`} onClick={() => { setSelectedNodeId(node.nodeId); setSelectedEventId(node.lastEvent.eventId); hasManualSelection.current = true; }}><span className={`node-state node-${node.status}`} /> <span className="tree-label">{node.label}</span><span className="tree-count">{node.eventCount.toString().padStart(2, "0")}</span></button>)}</div></div> : <div className="empty-state graph-empty"><span className="empty-icon">⌁</span><p>Select an execution</p><small>The graph and event stream will appear here.</small></div>}
+          </section>
+
+          <LiveOutput state={liveOutput} />
+          <ActivityLog
+            events={visibleActivityEvents}
+            raw={showRawEvents}
+            expanded={activityExpanded}
+            expandedEventId={expandedActivityEventId}
+            selectedEventId={selectedEvent?.eventId}
+            onExpandedChange={expanded => {
+              setActivityExpanded(expanded);
+              if (!expanded) setExpandedActivityEventId(undefined);
+            }}
+            onRawChange={setShowRawEvents}
+            onSelectEvent={(event) => {
+              setExpandedActivityEventId(current => current === event.eventId ? undefined : event.eventId);
+              setSelectedEventId(event.eventId);
+              setSelectedNodeId(event.nodeId);
+              hasManualSelection.current = true;
+            }}
+          />
+        </div>
 
         <section className="panel detail-panel">
           <div className="panel-heading"><div><p className="eyebrow">Node Inspector</p><h2 data-testid="inspector-title">{selectedEvent ? labelForEvent(selectedEvent) : "Awaiting signal"}</h2></div>{selectedEvent ? <span className="sequence-badge">#{selectedEvent.sequence.toString().padStart(3, "0")}</span> : null}</div>
@@ -402,27 +430,14 @@ export default function App() {
         </section>
       </section>
 
-      <section className="runtime-streams">
-        <LiveOutput state={liveOutput} />
-        <ActivityLog
-          events={visibleActivityEvents}
-          raw={showRawEvents}
-          selectedEventId={selectedEvent?.eventId}
-          onRawChange={setShowRawEvents}
-          onSelectEvent={(event) => {
-            setSelectedEventId(event.eventId);
-            setSelectedNodeId(event.nodeId);
-            hasManualSelection.current = true;
-          }}
-        />
-      </section>
     </main>
   );
 }
 
 function LiveOutput({ state }: { state: LiveOutputState }) {
   const items = state.items.filter(item =>
-    item.kind !== "thinking" || !isRedactedContent(item.content)
+    isMeaningfulLiveItem(item)
+    && (item.kind !== "thinking" || !isRedactedContent(item.content))
   );
   const hasOutput = items.length > 0;
 
@@ -500,51 +515,90 @@ function LiveRecordHeader({ label, status }: { label: string; status: string }) 
 function ActivityLog({
   events,
   raw,
+  expanded,
+  expandedEventId,
   selectedEventId,
+  onExpandedChange,
   onRawChange,
   onSelectEvent
 }: {
   events: RuntimeEvent[];
   raw: boolean;
+  expanded: boolean;
+  expandedEventId?: string;
   selectedEventId?: string;
+  onExpandedChange: (expanded: boolean) => void;
   onRawChange: (raw: boolean) => void;
   onSelectEvent: (event: RuntimeEvent) => void;
 }) {
+  const panelId = "activity-log-events";
   return (
     <section className="panel activity-panel" role="region" aria-label="Activity Log">
       <div className="stream-heading activity-heading">
-        <div><p className="eyebrow">{raw ? "Unfiltered stream" : "Operations"}</p><h2>Activity Log</h2></div>
-        <button
-          type="button"
-          className={`raw-events-switch ${raw ? "is-on" : ""}`}
-          role="switch"
-          aria-label="Raw events"
-          aria-checked={raw}
-          onClick={() => onRawChange(!raw)}
-        >
-          <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
-          <span>Raw events</span>
+        <button type="button" className="activity-toggle" aria-expanded={expanded} aria-controls={panelId} onClick={() => onExpandedChange(!expanded)}>
+          <span><span className="eyebrow">{raw ? "Unfiltered stream" : "Operations"}</span><strong>Activity Log</strong></span>
+          <span className="activity-toggle-meta">{events.length} events <span aria-hidden="true">{expanded ? "−" : "+"}</span></span>
         </button>
-      </div>
-      <div className="activity-log">
-        {events.length === 0 ? <p className="stream-empty">No activity captured.</p> : events.map(event => (
+        {expanded ? (
           <button
             type="button"
-            key={event.eventId}
-            className={`activity-event ${event.eventId === selectedEventId ? "is-selected" : ""}`}
-            aria-label={`${event.type} at ${formatTime(event.occurredAt)}`}
-            onClick={() => onSelectEvent(event)}
+            className={`raw-events-switch ${raw ? "is-on" : ""}`}
+            role="switch"
+            aria-label="Raw events"
+            aria-checked={raw}
+            onClick={() => onRawChange(!raw)}
           >
-            <span className={`activity-marker ${activityStateClass(event)}`} />
-            <span className="activity-event-main">
-              <span className="activity-event-type">{event.type}</span>
-              <span className="activity-event-source">{event.source} · {event.nodeId}</span>
-            </span>
-            <time dateTime={event.occurredAt}>{formatTime(event.occurredAt)}</time>
+            <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+            <span>Raw events</span>
           </button>
-        ))}
+        ) : null}
       </div>
+      {expanded ? (
+        <div className="activity-log" id={panelId}>
+          {events.length === 0 ? <p className="stream-empty">No activity captured.</p> : events.map(event => {
+            const showDetails = event.eventId === expandedEventId;
+            return (
+              <article className="activity-entry" key={event.eventId}>
+                <button
+                  type="button"
+                  className={`activity-event ${event.eventId === selectedEventId ? "is-selected" : ""}`}
+                  aria-label={`${event.type} at ${formatTime(event.occurredAt)}`}
+                  aria-expanded={showDetails}
+                  onClick={() => onSelectEvent(event)}
+                >
+                  <span className={`activity-marker ${activityStateClass(event)}`} />
+                  <span className="activity-event-main">
+                    <span className="activity-event-type">{event.type}</span>
+                    <span className="activity-event-source">{event.source} · {event.nodeId}</span>
+                  </span>
+                  <time dateTime={event.occurredAt}>{formatTime(event.occurredAt)}</time>
+                </button>
+                {showDetails ? <ActivityEventDetails event={event} /> : null}
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
     </section>
+  );
+}
+
+function ActivityEventDetails({ event }: { event: RuntimeEvent }) {
+  const redacted = event.visibility === "redacted";
+  const metadata = {
+    sequence: event.sequence,
+    source: event.source,
+    nodeId: event.nodeId,
+    occurredAt: event.occurredAt,
+    visibility: event.visibility,
+    ...(event.causationId ? { causationId: event.causationId } : {})
+  };
+  return (
+    <div className="activity-event-details" role="region" aria-label={`${event.type} details`}>
+      <div><span className="detail-key">SUMMARY</span><pre>{redacted ? "[redacted]" : summarizePayload(event.payload)}</pre></div>
+      <div><span className="detail-key">METADATA</span><pre>{JSON.stringify(metadata, null, 2)}</pre></div>
+      <div><span className="detail-key">PAYLOAD</span><pre>{redacted ? "[redacted]" : formatLiveValue(event.payload)}</pre></div>
+    </div>
   );
 }
 

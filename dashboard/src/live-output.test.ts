@@ -4,10 +4,11 @@ import {
   activityEvents,
   appendRuntimeEvent,
   createLiveOutputProjection,
+  isMeaningfulLiveItem,
   projectRuntimeEvents,
   reduceRuntimeEvents
 } from "./live-output";
-import type { RuntimeEvent } from "./types";
+import type { LiveOutputItem, RuntimeEvent } from "./types";
 
 function runtimeEvent(
   eventId: string,
@@ -389,5 +390,28 @@ describe("activityEvents", () => {
     );
 
     expect(activityEvents(events).map(event => event.type)).toEqual(includedTypes);
+  });
+});
+
+describe("isMeaningfulLiveItem", () => {
+  it("hides empty content and completed tools without useful details", () => {
+    const items: LiveOutputItem[] = [
+      { kind: "message", id: "message", adapter: "cline", nodeId: "message", sequence: 1, content: "  ", status: "completed" },
+      { kind: "thinking", id: "thinking", adapter: "cline", nodeId: "thinking", sequence: 2, content: "", status: "completed" },
+      { kind: "tool", id: "tool", adapter: "cline", nodeId: "tool", sequence: 3, status: "completed" }
+    ];
+
+    expect(items.map(isMeaningfulLiveItem)).toEqual([false, false, false]);
+  });
+
+  it("keeps running tools and completed tools with meaningful details", () => {
+    const items: LiveOutputItem[] = [
+      { kind: "tool", id: "running", adapter: "cline", nodeId: "tool", sequence: 1, status: "running" },
+      { kind: "tool", id: "input", adapter: "cline", nodeId: "tool", sequence: 2, status: "completed", input: { path: "README.md" } },
+      { kind: "tool", id: "output", adapter: "cline", nodeId: "tool", sequence: 3, status: "completed", output: "done" },
+      { kind: "tool", id: "duration", adapter: "cline", nodeId: "tool", sequence: 4, status: "completed", durationMs: 0 }
+    ];
+
+    expect(items.map(isMeaningfulLiveItem)).toEqual([true, true, true, true]);
   });
 });
