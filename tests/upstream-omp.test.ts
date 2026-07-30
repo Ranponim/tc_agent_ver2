@@ -99,6 +99,7 @@ describe("OmpRpcAdapter", () => {
       type: "message_update",
       message: { content: [{ type: "thinking_delta", text: "private reasoning" }] }
     }, "node_x")).toBeUndefined();
+    expect(normalizeOmpEvent({ type: "message_update", thinking: "private reasoning" }, "node_x")).toBeUndefined();
   });
 
   it("passes its configured cwd to the OMP transport", async () => {

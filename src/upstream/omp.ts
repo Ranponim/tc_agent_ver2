@@ -153,5 +153,5 @@ function summarizeOmpEvent(event: UpstreamEvent): Record<string, unknown> {
 }
 
 function isRedactedOnlyPayload(payload: Record<string, unknown>): boolean {
-  return Object.keys(payload).length === 1 && payload.reasoning === "[redacted]";
+  return Object.keys(payload).length === 1 && Object.values(payload)[0] === "[redacted]";
 }
