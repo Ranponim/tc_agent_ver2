@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:api": "tsx src/server.ts",
+    "dev:api": "node --env-file=.env --import tsx src/server.ts",
     "dev:dashboard": "vite --config dashboard/vite.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",

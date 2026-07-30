@@ -6,6 +6,7 @@ import { buildApp } from "../src/api.js";
 import { LocalArtifactStore } from "../src/artifact-store.js";
 import { JsonlEventStore } from "../src/event-store.js";
 import { RuntimeManager } from "../src/runtime.js";
+import { ClineCliAdapter } from "../src/upstream/cline.js";
 
 describe("dashboard API", () => {
   it("creates a test run and exposes its event log", async () => {
@@ -46,5 +47,27 @@ describe("dashboard API", () => {
     expect(response.headers["content-type"]).toContain("application/octet-stream");
     expect(response.rawPayload).toEqual(Buffer.from([0, 255, 1, 254]));
     expect(response.headers["content-disposition"]).toContain("result.bin");
+  });
+
+  it("advertises cline-cli in runtime metadata when its executor is supplied", async () => {
+    const root = await mkdtemp(join(tmpdir(), "tc-api-cline-"));
+    const events = new JsonlEventStore(join(root, "events"));
+    const artifacts = new LocalArtifactStore(join(root, "artifacts"));
+    await events.initialize();
+    await artifacts.initialize();
+    const app = await buildApp(new RuntimeManager({
+      eventStore: events,
+      artifactStore: artifacts,
+      inputRoot: join(process.cwd(), "fixtures"),
+      executors: { "cline-cli": new ClineCliAdapter() }
+    }), {
+      availableModes: [{ mode: "cline-cli", source: "configured", enabled: true }]
+    });
+
+    const response = await app.inject({ method: "GET", url: "/runtime/info" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json<{ modes: Array<{ mode: string }> }>().modes).toContainEqual(
+      expect.objectContaining({ mode: "cline-cli" })
+    );
   });
 });
