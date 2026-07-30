@@ -1,5 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { EventInput, RuntimeContext, RuntimeEvent } from "../src/contracts.js";
@@ -209,6 +212,47 @@ describe("normalizeClineEvent", () => {
     }, "node")).toBeUndefined();
     expect(normalizeClineEvent({ type: "hook_event", event: { type: "unknown" } }, "node")).toBeUndefined();
   });
+
+  it("recursively redacts secret-bearing tool input while retaining its safe shape", () => {
+    const normalized = normalizeClineEvent({
+      type: "agent_event",
+      event: {
+        type: "content_start",
+        contentType: "tool",
+        toolName: "deploy",
+        input: {
+          path: "release.json",
+          auth: {
+            apiKey: "api-secret-value",
+            access_token: "token-secret-value",
+            nested: { clientSecret: "client-secret-value", region: "ap-northeast-2" }
+          },
+          env: {
+            OPENAI_API_KEY: "environment-secret-value",
+            SAFE_MODE: "true"
+          },
+          steps: [{ password: "password-secret-value", name: "publish" }]
+        }
+      }
+    }, "node");
+
+    expect(normalized?.payload).toEqual({
+      toolName: "deploy",
+      input: {
+        path: "release.json",
+        auth: {
+          apiKey: "[redacted]",
+          access_token: "[redacted]",
+          nested: { clientSecret: "[redacted]", region: "ap-northeast-2" }
+        },
+        env: "[redacted]",
+        steps: [{ password: "[redacted]", name: "publish" }]
+      }
+    });
+    expect(JSON.stringify(normalized)).not.toMatch(
+      /api-secret-value|token-secret-value|client-secret-value|environment-secret-value|password-secret-value/
+    );
+  });
 });
 
 describe("ClineCliAdapter", () => {
@@ -317,6 +361,101 @@ describe("ClineCliAdapter", () => {
     ]);
   });
 
+  it("persists exact long Unicode content and sanitized structured tool payloads", async () => {
+    const transport = new InMemoryTransport();
+    const emitted: EventInput[] = [];
+    const longDelta = `첫 줄 😀\n${"가나다라마바사😀".repeat(90)}\nlast line`;
+    const longAccumulated = `prefix\n${longDelta}\n${"終😀".repeat(180)}`;
+    const longResult = `결과 😀\n${"완료".repeat(320)}\nend`;
+    const context = createContext(undefined, async input => {
+      emitted.push(input);
+      return {
+        schemaVersion: 1,
+        eventId: `event_${emitted.length}`,
+        runId: "run_cline",
+        sequence: emitted.length,
+        occurredAt: new Date().toISOString(),
+        ...input
+      };
+    });
+    const execution = new ClineCliAdapter({ transport }).execute(context);
+
+    transport.emit({
+      type: "agent_event",
+      event: {
+        type: "content_start",
+        contentType: "text",
+        text: longDelta,
+        accumulated: longAccumulated
+      }
+    });
+    transport.emit({
+      type: "agent_event",
+      event: { type: "content_end", contentType: "text", text: longAccumulated }
+    });
+    transport.emit({
+      type: "agent_event",
+      event: {
+        type: "content_start",
+        contentType: "tool",
+        toolName: "write_report",
+        input: {
+          path: "보고서😀.md",
+          options: { format: "markdown", apiKey: "tool-api-key" },
+          lines: ["첫 줄", "둘째 줄 😀"]
+        }
+      }
+    });
+    transport.emit({
+      type: "agent_event",
+      event: {
+        type: "content_end",
+        contentType: "tool",
+        output: {
+          stdout: longResult,
+          metadata: { encoding: "utf-8", token: "tool-output-token" }
+        },
+        durationMs: 91
+      }
+    });
+    transport.emit({
+      type: "run_result",
+      text: longResult,
+      finishReason: "completed",
+      usage: { inputTokens: 50, outputTokens: 25 }
+    });
+    await execution;
+
+    const payloadByType = Object.fromEntries(emitted.map(event => [event.type, event.payload]));
+    expect(payloadByType["cline.message.delta"]).toEqual({
+      delta: longDelta,
+      accumulated: longAccumulated
+    });
+    expect(payloadByType["cline.message.finished"]).toEqual({ content: longAccumulated });
+    expect(payloadByType["cline.tool.started"]).toEqual({
+      toolName: "write_report",
+      input: {
+        path: "보고서😀.md",
+        options: { format: "markdown", apiKey: "[redacted]" },
+        lines: ["첫 줄", "둘째 줄 😀"]
+      }
+    });
+    expect(payloadByType["cline.tool.finished"]).toEqual({
+      output: {
+        stdout: longResult,
+        metadata: { encoding: "utf-8", token: "[redacted]" }
+      },
+      durationMs: 91
+    });
+    expect(payloadByType["cline.run.finished"]).toEqual({
+      text: longResult,
+      finishReason: "completed",
+      usage: { inputTokens: 50, outputTokens: 25 }
+    });
+    expect(JSON.stringify(emitted)).not.toContain("tool-api-key");
+    expect(JSON.stringify(emitted)).not.toContain("tool-output-token");
+  });
+
   it("spawns each run with JSON, auto-approval, timeout, cwd, and the prompt", async () => {
     const { child, spawnProcess } = createSpawnStub();
     const adapter = new ClineCliAdapter({
@@ -365,6 +504,70 @@ describe("ClineCliAdapter", () => {
       expect.objectContaining({ shell: false })
     );
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "launches a standard Windows npm shim safely and preserves the prompt as one argument",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "cline-npm-shim-"));
+      const binDir = join(root, "bin");
+      const entryDir = join(root, "node_modules", "@company", "cline", "bin");
+      const markerPath = join(root, "injected.txt");
+      const prompt = `Review safely & echo INJECTED > "${markerPath}" | type secrets %PATH% "quoted"`;
+      try {
+        await mkdir(binDir, { recursive: true });
+        await mkdir(entryDir, { recursive: true });
+        await writeFile(join(entryDir, "cli.cjs"), [
+          "const prompt = process.argv.at(-1);",
+          "process.stdout.write(JSON.stringify({",
+          "  type: 'run_result',",
+          "  text: prompt,",
+          "  finishReason: 'completed'",
+          "}) + '\\n');"
+        ].join("\n"));
+        await writeFile(join(binDir, "cline.cmd"), [
+          "@ECHO off",
+          "GOTO start",
+          ":find_dp0",
+          "SET dp0=%~dp0",
+          "EXIT /b",
+          ":start",
+          "SETLOCAL",
+          "CALL :find_dp0",
+          "IF EXIST \"%dp0%\\node.exe\" (",
+          "  SET \"_prog=%dp0%\\node.exe\"",
+          ") ELSE (",
+          "  SET \"_prog=node\"",
+          ")",
+          "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\..\\node_modules\\@company\\cline\\bin\\cli.cjs\" %*"
+        ].join("\r\n"));
+        const emitted: EventInput[] = [];
+        const context = createContext(undefined, async input => {
+          emitted.push(input);
+          return {
+            schemaVersion: 1,
+            eventId: `event_${emitted.length}`,
+            runId: "run_cline",
+            sequence: emitted.length,
+            occurredAt: new Date().toISOString(),
+            ...input
+          };
+        });
+        context.prompt = prompt;
+
+        await new ClineCliAdapter({
+          env: { PATH: `${binDir};${process.env.PATH ?? ""}` }
+        }).execute(context);
+
+        expect(emitted.find(event => event.type === "cline.run.finished")?.payload).toMatchObject({
+          text: prompt,
+          finishReason: "completed"
+        });
+        await expect(access(markerPath)).rejects.toThrow();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   it("rejects when the Cline process cannot be spawned", async () => {
     const { spawnProcess } = createSpawnErrorStub();

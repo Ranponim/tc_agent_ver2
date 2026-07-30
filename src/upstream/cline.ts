@@ -1,3 +1,5 @@
+import { access, readFile } from "node:fs/promises";
+import { delimiter, dirname, resolve, sep } from "node:path";
 import type { EventInput, PipelineRuntime, RuntimeContext } from "../contracts.js";
 import { RunCancelledError } from "../runtime.js";
 import { OrderedUpstreamEvents } from "./ordered-events.js";
@@ -91,8 +93,11 @@ export function normalizeClineEvent(
         nodeId: `${nodeIdPrefix}_tool`,
         type: isStart ? "cline.tool.started" : "cline.tool.finished",
         payload: isStart
-          ? compact({ toolName: stringValue(nested.toolName), input: nested.input })
-          : compact({ output: nested.output, durationMs: numberValue(nested.durationMs) })
+          ? compact({ toolName: stringValue(nested.toolName), input: sanitizeStructuredValue(nested.input) })
+          : compact({
+            output: sanitizeStructuredValue(nested.output),
+            durationMs: numberValue(nested.durationMs)
+          })
       };
     default:
       return undefined;
@@ -121,17 +126,38 @@ export class ClineCliAdapter implements PipelineRuntime {
     if (this.options.cwd !== undefined) args.push("--cwd", this.options.cwd);
     args.push(prompt);
 
-    const transport = this.options.transport ?? new StdioJsonlTransport({
-      command: this.options.command ?? this.staticInfo.command,
-      args,
-      spawnProcess: this.options.spawnProcess,
-      inheritStderr: this.options.inheritStderr,
-      env: this.options.env,
-      cwd: this.options.cwd,
-      shell: false
-    });
+    let transport: UpstreamTransport;
+    if (this.options.transport) {
+      transport = this.options.transport;
+    } else {
+      const effectiveEnv = { ...process.env, ...(this.options.env ?? {}) };
+      const launch = this.options.spawnProcess
+        ? { command: this.options.command ?? this.staticInfo.command, args }
+        : await resolveSafeLaunch(this.options.command ?? this.staticInfo.command, args, effectiveEnv);
+      transport = new StdioJsonlTransport({
+        command: launch.command,
+        args: launch.args,
+        spawnProcess: this.options.spawnProcess,
+        inheritStderr: this.options.inheritStderr,
+        env: this.options.env,
+        cwd: this.options.cwd,
+        shell: false
+      });
+    }
     const nodeIdPrefix = this.options.nodeIdPrefix ?? `${context.runId}_cline`;
-    const ordered = new OrderedUpstreamEvents(context, "cline-cli-adapter");
+    const normalizedPayloads: unknown[] = [];
+    const orderedContext: RuntimeContext = {
+      ...context,
+      emit: input => {
+        if (input.type === "artifact.created") return context.emit(input);
+        const normalizedPayload = normalizedPayloads.shift();
+        return context.emit({
+          ...input,
+          payload: normalizedPayload === undefined ? input.payload : normalizedPayload
+        });
+      }
+    };
+    const ordered = new OrderedUpstreamEvents(orderedContext, "cline-cli-adapter");
 
     type Outcome = { ok: true } | { ok: false; error: Error };
     let settle: ((outcome: Outcome) => void) | undefined;
@@ -148,6 +174,7 @@ export class ClineCliAdapter implements PipelineRuntime {
     const unsubscribeEvent = transport.onEvent(event => {
       const normalized = normalizeClineEvent(event, nodeIdPrefix);
       if (normalized) {
+        normalizedPayloads.push(normalized.payload);
         const queued = ordered.enqueue(queueSafeEvent(normalized), normalized);
         void queued.catch(error => settleOnce({ ok: false, error: asError(error) }));
       }
@@ -199,10 +226,84 @@ function queueSafeEvent(normalized: NormalizedClineEvent): UpstreamEvent {
   if (payload.reasoning === "[redacted]") {
     return { type: "reasoning_redacted" };
   }
-  if (normalized.type === "cline.tool.started" && recordValue(payload.input)) {
-    return { type: normalized.type, ...payload, input: JSON.stringify(payload.input) };
-  }
   return { type: normalized.type, ...payload };
+}
+
+async function resolveSafeLaunch(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv
+): Promise<{ command: string; args: string[] }> {
+  if (process.platform !== "win32") return { command, args };
+  const shimPath = await findWindowsCommandShim(command, env);
+  if (!shimPath) return { command, args };
+
+  const contents = await readFile(shimPath, "utf8");
+  const matches = [...contents.matchAll(/["']%dp0%\\([^"\r\n]+\.(?:cjs|mjs|js))["']/gi)];
+  const entryRelative = matches.at(-1)?.[1];
+  if (!entryRelative) {
+    throw new Error(`Unsupported Windows command shim: ${shimPath}`);
+  }
+  const entryPath = resolve(dirname(shimPath), entryRelative.replaceAll("\\", sep));
+  await access(entryPath);
+
+  const localNode = resolve(dirname(shimPath), "node.exe");
+  const nodeCommand = await pathExists(localNode) ? localNode : process.execPath;
+  return { command: nodeCommand, args: [entryPath, ...args] };
+}
+
+async function findWindowsCommandShim(command: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const explicitPath = /[\\/]/.test(command);
+  const shimName = command.toLowerCase().endsWith(".cmd") ? command : `${command}.cmd`;
+  const candidates = explicitPath
+    ? [shimName]
+    : pathValue(env)
+      .split(delimiter)
+      .filter(Boolean)
+      .map(directory => resolve(directory.replace(/^"|"$/g, ""), shimName));
+  for (const candidate of candidates) {
+    if (await pathExists(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function pathValue(env: NodeJS.ProcessEnv): string {
+  const entry = Object.entries(env).find(([key]) => key.toLowerCase() === "path");
+  return entry?.[1] ?? "";
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeStructuredValue(value: unknown, depth = 0): unknown {
+  if (depth > 20) return "[redacted]";
+  if (Array.isArray(value)) {
+    return value.map(item => sanitizeStructuredValue(item, depth + 1));
+  }
+  const record = recordValue(value);
+  if (!record) return value;
+  return Object.fromEntries(Object.entries(record).map(([key, nested]) => [
+    key,
+    isSensitiveKey(key) ? "[redacted]" : sanitizeStructuredValue(nested, depth + 1)
+  ]));
+}
+
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return normalized === "env"
+    || normalized.includes("secret")
+    || normalized.includes("apikey")
+    || normalized.includes("token")
+    || normalized.includes("password")
+    || normalized.includes("credential")
+    || normalized === "authorization"
+    || normalized === "cookie";
 }
 
 function summarizeUsage(value: unknown): Record<string, unknown> | undefined {
