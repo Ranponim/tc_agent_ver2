@@ -2,387 +2,124 @@
 
 ## Purpose
 
-This document is the handoff contract between the local Runtime Observatory skeleton and any private Agent + Skill implementation. The Dashboard never imports or executes a skill. A runtime adapter owns execution, event publication, artifact storage, and human gates.
+This document is the integration contract between the Agent + Skill Console and an upstream runtime. The Dashboard never imports or executes a skill. A runtime adapter owns process execution, event publication, artifact storage, and any supported human gates.
 
-The local default path is deterministic and uses `TestPipelineRuntime`, which emits a representative TC-style domain taxonomy. Private implementations can replace that runtime while preserving the contracts below. The product is named **Agent + Skill Console**, not TC-specific; the harness taxonomy and event types are generic and adapter-supplied.
+The default `test` runtime is deterministic and offline. The production-facing adapters normalize their own protocol events into the Console event contract, so the Dashboard remains independent of OMP, Pi, and Cline implementation details.
 
-## Pipeline Contract
+## Core Runtime Contract
 
-```text
-inputRoot/<adapter-defined document>
-└── <adapter stage 1>
-    ├── harness.plan.started → harness.plan.finished
-    ├── harness.build.started → harness.build.finished
-    │   (and/or stage.started → stage.finished, plus domain events)
-    └── harness.evaluate.started → harness.evaluate.finished
-        └── approval.requested
-            ├── approval.approved
-            ├── approval.rejected
-            ├── approval.modified
-            └── runtime.steered (take-control)
-└── <adapter stage 2>
-    ├── harness.plan.started → harness.plan.finished
-    ├── harness.build.started → harness.build.finished
-    │   (and/or stage.started → stage.finished, plus domain events)
-    └── harness.evaluate.started → harness.evaluate.finished
-        └── approval.requested
-            ├── approval.approved
-            ├── approval.rejected
-            ├── approval.modified
-            └── runtime.steered (take-control)
-```
+Every adapter implements `PipelineRuntime.execute(RuntimeContext)`. It receives the run ID, prompt, input path, event emitter, artifact store, approval callback, and an `AbortSignal`.
 
-Every stage is an execution node. `plan`, `build`, and `evaluate` are not just UI labels: each has a start/finish event, an input/output summary, and a quality decision. The Dashboard renders this DAG without knowing what each adapter calls the stages.
+- Emit events through the supplied emitter; never write directly to Dashboard storage.
+- Use the artifact store for large outputs and reference the artifact from events.
+- Check the abort signal throughout long work and make cancellation terminal.
+- Emit operator-safe summaries only. Do not publish hidden reasoning, prompts, credentials, tokens, or unredacted document contents.
+- `sequence` is monotonic per run. Consumers de-duplicate by `eventId` and use `sequence` for replay.
 
-A worked example with the **TC adapter** (the local demo):
-
-```text
-inputRoot/sample-design.md
-└── document_preprocessing
-    ├── plan
-    ├── build (artifact.created, requirements.extracted, design_gap.detected)
-    └── evaluate → approval.requested
-└── testcase_generation
-    ├── plan
-    ├── build (testcase.generated)
-    └── evaluate → approval.requested
-```
-
-The same scaffold works for any adapter: a `document_intake` stage, an `analysis` stage, a `report` stage, etc. The only contract the Dashboard requires is that adapters emit `harness.*` and `run.*` events with DAG-compatible `nodeId`/`parentNodeId`.
-
-## Skill Context
-
-The adapter should inject a context object. The skill must not know the Dashboard URL, database, queue, or browser protocol.
-
-```ts
-interface SkillContext {
-  runId: string;
-  nodeId: string;
-  parentNodeId?: string;
-  inputPath: string;
-  eventSink: EventSink;
-  artifactStore: ArtifactStore;
-  approvalGate: ApprovalGate;
-  signal: AbortSignal;
-  attempt: number;
-  inputHash: string;
-}
-```
-
-Required behavior:
-
-- Check `signal.aborted` before and during expensive work.
-- Emit events through `eventSink`, never by writing directly to Dashboard storage.
-- Store large outputs through `artifactStore`; put only metadata and references in events.
-- Await `approvalGate.request()` at every review boundary the adapter defines.
-- Return a typed output or a typed failure; do not return an unstructured log string.
-
-## Event Contract
-
-All events use this envelope:
-
-```json
-{
-  "schemaVersion": 1,
-  "eventId": "evt_01",
-  "runId": "run_01",
-  "sequence": 42,
-  "nodeId": "preprocess_build",
-  "parentNodeId": "preprocess",
-  "type": "requirements.extracted",
-  "source": "company-preprocess-skill",
-  "occurredAt": "2026-07-26T07:00:00.000Z",
-  "visibility": "summary",
-  "payload": {
-    "count": 12,
-    "artifactId": "artifact_01"
-  },
-  "causationId": "cmd_approval_01"
-}
-```
-
-Generic harness events every adapter must emit:
-
-```text
-run.started        run.finished      run.failed         run.cancelled      run.rejected
-stage.started      stage.finished
-harness.plan.started     harness.plan.finished
-harness.build.started    harness.build.finished
-harness.evaluate.started harness.evaluate.finished
-approval.requested approval.approved approval.rejected approval.modified
-runtime.cancel_requested runtime.steered
-artifact.created
-quality_report.created
-```
-
-Adapters may add their own domain events on top of this set (e.g. `requirements.extracted`, `design_gap.detected`, `testcase.generated`, `visual.object.extracted`, `visual.table.extracted`). The Dashboard renders any `type` value generically; it does not interpret or whitelist domain events.
-
-`sequence` is monotonic per run. Consumers must de-duplicate by `eventId` and use `sequence` for replay. `parentNodeId` permits a DAG even when the first UI presents it as a tree.
-
-### Event sink example
-
-```ts
-await ctx.eventSink.emit({
-  nodeId: ctx.nodeId,
-  parentNodeId: ctx.parentNodeId,
-  type: "design_gap.detected",
-  source: "company-preprocess-skill",
-  visibility: "summary",
-  payload: {
-    count: gaps.length,
-    artifactId: gapsArtifact.artifactId
-  }
-});
-```
-
-### Reasoning visibility
-
-Do not publish raw chain-of-thought, hidden prompts, credentials, access tokens, or unredacted document contents. Publish an operator-safe summary:
-
-```json
-{
-  "summary": "FR-12 has no corresponding validation rule in the FD.",
-  "decision": "approval_required",
-  "evidence": [
-    { "artifactId": "artifact_gap_12", "location": "page:4 / Password Policy" }
-  ]
-}
-```
-
-`visibility` values:
-
-- `summary`: safe for the Dashboard timeline.
-- `evidence`: a pointer to a controlled artifact/location.
-- `redacted`: operational failure information after secret removal.
-
-## Artifact Contract
-
-```ts
-interface ArtifactStore {
-  put(
-    runId: string,
-    name: string,
-    content: string | Uint8Array,
-    contentType: string,
-    kind: string
-  ): Promise<{
-    artifactId: string;
-    uri: string;
-    sha256: string;
-    size: number;
-    contentType: string;
-  }>;
-}
-```
-
-`kind` is an open string. The local `TestPipelineRuntime` uses a few example kinds (`requirements`, `design_gaps`, `visual_table`, `testcases`, `quality_report`, `checkpoint`). The Dashboard renders `kind` generically; the recommended kinds above are conventions, not requirements.
-
-```text
-requirements         design_gaps          visual_object
-visual_table         source_snapshot      testcases
-quality_report       checkpoint
-```
-
-The event contains `artifactId`, `uri`, hash, count, and content type. It does not contain a full image, document, SQL result, or large table. The local skeleton uses `artifact://run/<id>/<artifactId>` backed by local files; the company adapter can use an approved object store.
-
-## Human Gate Contract
-
-```ts
-interface ApprovalGate {
-  request(input: {
-    subject: string;
-    reason: string;
-    evidence: string[];
-    editableFields: string[];
-  }): Promise<
-    | { kind: "approved" }
-    | { kind: "rejected"; reason?: string }
-    | { kind: "modified"; patch: Record<string, unknown> }
-  >;
-}
-```
-
-A skill must stop awaiting the decision. It must not poll the Dashboard or continue speculatively. The adapter emits `approval.requested` before waiting and emits the resulting decision event after a command is accepted.
-
-### Runtime control interface
-
-Adapters expose normalized controls instead of leaking pi/OMP command formats into the Dashboard:
-
-```ts
-interface RuntimeControl {
-  steer?(runId: string, message: string): Promise<void>;
-  respondToApproval?(runId: string, decision: ApprovalDecision): Promise<void>;
-}
-
-interface PipelineRuntime {
-  execute(context: RuntimeContext): Promise<void>;
-  control?: RuntimeControl;
-}
-```
-
-`RuntimeManager` awaits the adapter control call before recording a successful approval or steering event. The `runId` routes commands correctly when one adapter instance owns multiple concurrent processes. pi and OMP adapters translate the normalized decision into their native `extension_ui_response`.
-
-Modify patches are limited to the active gate's `editableFields`. Reject is delivered to the upstream dialog before the company run transitions to `rejected`; cancellation remains terminal and sends the native abort command.
-
-Command envelope:
-
-```json
-{
-  "commandId": "cmd_01",
-  "runId": "run_01",
-  "type": "approval.modify",
-  "actor": { "id": "operator_01", "role": "reviewer" },
-  "expectedSequence": 42,
-  "payload": {
-    "patch": { "severity": "high", "comment": "Confirm with product owner" }
-  }
-}
-```
-
-`expectedSequence` prevents a stale browser from approving a newer gate. `commandId` makes retries idempotent. Validate every patch against an allow-list of editable fields before applying it.
-
-## Cancellation, Checkpoints, and Retry
-
-- Pass an `AbortSignal` to every long-running operation (parsing, OCR, model calls, file writes).
-- At each `plan`, `build`, and `evaluate` boundary, write a checkpoint containing the input hash, stage, attempt, and artifact references.
-- A retry uses `runId + stage + inputHash + attempt` as its idempotency key.
-- A resumed run must state whether it is continuing the same attempt or creating a new attempt.
-- A cancellation is terminal for the current run and emits `runtime.cancel_requested` followed by `run.cancelled`.
-- Never silently restart a cancelled run.
-
-### Dashboard server restart
-
-The local JSONL implementation reconstructs historical terminal runs during startup. A history without a terminal event is marked failed with `reason=server_restart`; the disconnected upstream process and unresolved dialog are not silently recreated. Recovered runs are readable but reject new control commands.
-
-### Artifact download
-
-`GET /artifacts/:artifactId` returns the stored bytes with the original content type and a safe attachment filename. Consumers must not assume artifacts are UTF-8 text.
-
-## Input and Security Rules
-
-- Resolve input paths below an allow-listed `inputRoot`; reject traversal and arbitrary filesystem paths.
-- Treat document text, images, tables, and model output as untrusted input.
-- Redact credentials, tokens, personal data, internal hostnames, and secrets before events or error messages.
-- Keep artifact authorization separate from event authorization; an operator who can see a run is not automatically allowed to download every artifact.
-- Record actor, command ID, decision, timestamp, and before/after patch in an audit stream.
-- Do not execute commands supplied by the document or by an unvalidated Dashboard patch.
-
-## OMP Mapping
-
-The following behavior is verified in the public OMP documentation:
-
-- RPC process mode: `omp --mode rpc --no-session`.
-- Newline-delimited JSON is exchanged through stdin/stdout.
-- Generic lifecycle events include `agent_start`, `message_update`, `tool_execution_start`, `tool_execution_update`, `tool_execution_end`, `agent_end`, and `extension_ui_request`.
-- RPC controls include `prompt`, `steer`, `abort`, and `abort_and_prompt`.
-- OMP extensions can register skills, hooks, tools, and MCP configuration.
-
-Sources:
-
-- https://omp.sh/docs/rpc
-- https://omp.sh/docs/extension-authoring
-- https://omp.sh/docs/sdk
-- https://omp.sh/docs/skills
-
-The following behavior is adapter/company-owned and must not be assumed to be native OMP behavior:
-
-- Domain event types such as `requirements.extracted`, `design_gap.detected`, `testcase.generated`, `visual.object.extracted`, `visual.table.extracted`.
-- The `harness.plan/build/evaluate` taxonomy (it is an adapter-level convention, not an OMP feature).
-- Durable approval gates backed by the company authorization system.
-- Postgres/object-storage persistence, audit retention, and checkpoint durability.
-- Mapping a private skill's output to a safe reasoning summary.
-- Multi-user authorization and conflict resolution.
-
-Suggested mapping between Dashboard commands and the OMP runtime adapter:
-
-| Dashboard intent | Runtime adapter action |
-|---|---|
-| Approve/release gate | Resolve `ApprovalGate` or bridge an OMP extension UI response |
-| Modify arguments | Validate patch, resolve gate with `modified`, then resume the stage |
-| Take control | Send a steering message through `steer` or use `abort_and_prompt` when a new turn is required |
-| Cancel | Abort the active OMP turn and mark the company run cancelled |
-| Resume checkpoint | Restore company checkpoint, then start a new prompt/turn; do not claim generic OMP RPC provides durable checkpoint semantics |
-
-## Adoption Checklist
-
-- [ ] Wrap each private skill with the context contract.
-- [ ] Emit `harness.plan.started/finished`, `harness.build.started/finished`, and `harness.evaluate.started/finished` around every stage.
-- [ ] Add adapter-specific domain events on top of the generic set (e.g. `requirements.extracted`, `testcase.generated`).
-- [ ] Replace raw output logging with summaries and evidence references.
-- [ ] Route all large outputs through the artifact store.
-- [ ] Place approval gates at every review boundary the adapter defines.
-- [ ] Validate approval patches against an allow-list and enforce optimistic concurrency.
-- [ ] Thread `AbortSignal` through every long-running operation.
-- [ ] Add stage checkpoints and input hashes.
-- [ ] Add path allow-listing, redaction, actor audit, and artifact authorization.
-- [ ] Implement an adapter-level integration test against a fake OMP RPC stream before connecting production OMP.
+Generic lifecycle events are `run.started`, `run.finished`, `run.failed`, `run.cancelled`, `run.rejected`, `stage.started`, `stage.finished`, `approval.*`, `runtime.cancel_requested`, `runtime.steered`, and `artifact.created`. Adapters may additionally emit domain-specific and runtime-specific event types.
 
 ## Upstream Runtime Selection
 
-The dashboard is intentionally **runtime-agnostic**. Three RunMode values are recognised by src/contracts.ts:
+The supported `RunMode` values are:
 
 | Mode | Adapter | Use case |
 |---|---|---|
-| 	est | TestPipelineRuntime | Default deterministic offline path. No external service required. |
-| omp-rpc | OmpRpcAdapter | Connects to an OMP-compatible harness over JSONL stdin/stdout. |
-| pi-rpc | PiRpcAdapter | Connects to the [pi](https://pi.dev/) coding agent over its RPC mode. |
+| `test` | `TestPipelineRuntime` | Default deterministic offline path. |
+| `omp-rpc` | `OmpRpcAdapter` | OMP-compatible JSONL RPC process. |
+| `pi-rpc` | `PiRpcAdapter` | Pi coding-agent JSONL RPC process. |
+| `cline-cli` | `ClineCliAdapter` | One non-interactive Cline CLI run using JSONL output. |
 
-Adapters live under src/upstream/ and share a common LF-delimited JSONL transport (src/upstream/transport.ts). Each adapter exposes PipelineRuntime.execute(RuntimeContext) and normalises upstream events into the generic EventInput envelope. The dashboard never sees pi-specific events — only pi.agent.started, pi.message.updated, pi.tool.finished, etc.
+Adapters live under `src/upstream/` and share the newline-delimited JSONL transport in `src/upstream/transport.ts`. `GET /runtime/info` reports the configured runtime modes. The New Run modal consumes that response rather than assuming a fixed list; `test` remains the default when no external mode is selected.
 
-src/server.ts reads env to decide which adapters to install:
+`src/server.ts` reads configuration at startup. For each enable flag, `1`, `true`, and `yes` enable it; `0`, `false`, and `no` explicitly disable it. Supplying a custom command auto-enables that adapter unless an explicit false-like flag overrides it.
 
-| Env var | Effect |
+| Variables | Effect |
 |---|---|
-| OMP_RPC_ENABLED=1 (or OMP_RPC_COMMAND=...) | Register OmpRpcAdapter for omp-rpc mode |
-| OMP_RPC_COMMAND=omp / OMP_RPC_ARGS="--mode rpc --no-session" | Override the spawned binary / args |
-| PI_RPC_ENABLED=1 (or PI_RPC_COMMAND=...) | Register PiRpcAdapter for pi-rpc mode |
-| PI_RPC_COMMAND=pi, PI_RPC_ARGS, PI_RPC_PROVIDER, PI_RPC_MODEL | Pin binary, flags, and provider/model selection |
+| `OMP_RPC_ENABLED`, `OMP_RPC_COMMAND`, `OMP_RPC_ARGS` | Enable/configure OMP. Its default invocation is `omp --mode rpc --no-session`. |
+| `PI_RPC_ENABLED`, `PI_RPC_COMMAND`, `PI_RPC_ARGS`, `PI_RPC_PROVIDER`, `PI_RPC_MODEL` | Enable/configure Pi. Its default invocation is `pi --mode rpc --no-session`. |
+| `CLINE_CLI_ENABLED`, `CLINE_CLI_COMMAND`, `CLINE_CLI_ARGS` | Enable/configure Cline. Its default command is `cline`. |
+| `AGENT_CWD` | Optional working directory supplied to OMP, Pi, and Cline child processes. Cline also receives it as a CLI argument. |
 
-The dashboard surfaces these via GET /runtime/info:
+## Cline CLI Contract
 
-`
-{
-  "modes": [
-    { "mode": "test", "source": "default", "enabled": true },
-    { "mode": "pi-rpc", "source": "configured", "enabled": true }
-  ],
-  "defaultMode": "test",
-  "llm": { "id": "minimax", "displayName": "MiniMax M3", "model": "MiniMax-M3" }
-}
-`
+`cline-cli` is a deliberately one-shot, non-interactive runtime. When `AGENT_CWD` is set, it starts exactly:
 
-The + NEW RUN modal reads modes[] and lets the operator pick any enabled runtime before kicking off a run.
+```text
+cline --json --yolo --timeout 600 --cwd <AGENT_CWD> <prompt>
+```
+
+Without `AGENT_CWD`, the `--cwd <AGENT_CWD>` pair is omitted. The prompt is always the final argument and is passed as one argument, never through a shell. On Windows, a standard npm command shim is resolved to its Node entry point and remains shell-free.
+
+Cline exposes no Dashboard steering or approval/HITL controls. Cancellation kills the process with `SIGTERM`; the adapter does not write an interactive abort command to Cline stdin. The adapter succeeds only after a `run_result` with `finishReason: "completed"`. A non-completed result, JSONL parse failure, launch failure, or process exit before `run_result` fails the run. In every case, already queued normalized events are drained before execution returns.
+
+## Stream Event Mapping and Persistence
+
+All adapters use the ordered-emission boundary, preserving upstream arrival order before events are stored. OMP and Pi payloads are summarized and may be promoted to artifacts. Cline preserves its supported normalized payloads exactly, except for required redaction.
+
+### OMP and Pi RPC mappings
+
+| Upstream event family | OMP event | Pi event |
+|---|---|---|
+| Agent lifecycle | `agent_start` -> `omp.agent.started`; `agent_end` -> `omp.agent.finished` | `agent_start`/`agent_end`/`agent_settled` -> `pi.agent.started`/`pi.agent.finished`/`pi.agent.settled` |
+| Messages | `message_update` -> `omp.message.updated` | `message_start`/`message_update`/`message_end` -> `pi.message.started`/`pi.message.updated`/`pi.message.finished` |
+| Tools | `tool_execution_start`/`update`/`end` -> `omp.tool.started`/`omp.tool.updated`/`omp.tool.finished` | `tool_execution_start`/`update`/`end` -> `pi.tool.started`/`pi.tool.updated`/`pi.tool.finished` |
+| Extension UI | Valid `extension_ui_request` -> `omp.extension_ui.requested`; unsupported UI -> `omp.extension_ui.notice` | Valid `extension_ui_request` -> `pi.extension_ui.requested`; unsupported UI -> `pi.extension_ui.notice` |
+| Other supported events | -- | Turns, bash output, queue updates, compaction, retries, and extension errors retain their corresponding `pi.*` type. |
+
+OMP suppresses protocol `response` records, the `hub`/`wait` tool-update noise, and events whose payload is only redacted reasoning. Pi and OMP complete on their documented terminal events or a clean process exit: OMP on `agent_end`; Pi on `agent_settled` or `agent_end`. Parse errors and non-zero exits fail either run.
+
+### Cline JSONL mappings
+
+| Cline JSONL record | Dashboard event | Stored payload |
+|---|---|---|
+| `hook_event` / `agent_start` or `agent_end` | `cline.agent.started` or `cline.agent.finished` | Empty lifecycle payload. |
+| `agent_event` / `usage` or `done` | `cline.usage` or `cline.agent.done` | Usage summary or empty payload. |
+| `agent_event` / `content_start` reasoning | `cline.thinking.delta` | Safe reasoning summary; redacted reasoning stays redacted. |
+| `agent_event` / `content_end` reasoning | `cline.thinking.finished` | Safe final reasoning summary. |
+| `agent_event` / `content_start` text | `cline.message.delta` | Exact `delta` plus optional `accumulated` text. |
+| `agent_event` / `content_end` text | `cline.message.finished` | Exact authoritative `content`. |
+| `agent_event` / `content_start` tool | `cline.tool.started` | Tool name and recursively sanitized input. |
+| `agent_event` / `content_end` tool | `cline.tool.finished` | Recursively sanitized output and optional duration. |
+| `run_result` | `cline.run.finished` | Final text, finish reason, and usage summary. |
+
+Unknown Cline records are not turned into invented events. Structured `env`, secret, API-key, token, password, credential, authorization, and cookie fields are redacted recursively before storage.
+
+## Live Output, Activity Log, and Raw Events
+
+Live Output is a replay-safe projection of persisted events, not a second upstream stream. It maintains logical thinking, message, tool, usage, and final-result records and tracks processed event IDs, so replaying a duplicate event does not duplicate output.
+
+- Text and thinking deltas append exactly as received, including whitespace, newlines, and Unicode.
+- An authoritative end event replaces the accumulated content. If it differs, the projection records `stream.content_mismatch` with only the adapter, content kind, lengths, and hashes; it never stores either content value in the diagnostic.
+- Tool starts and ends become running, completed, or error tool records. Final results derive from run completion, Cline `run_result`, or a completed/settled upstream agent.
+- Redacted reasoning is never rendered in Live Output.
+
+The Dashboard exposes the projection in the accessible **Live Output** region. Its **Activity Log** default-denies high-volume stream noise: message/thinking deltas and updates, tool updates, bash output, and queue updates do not appear there by default. It retains lifecycle, tool boundaries, approvals, errors, retries, compaction, artifacts, usage, and terminal events. Enabling **Raw events** displays the complete persisted event array, including stream noise and unknown vendor event families. Selecting an Activity Log event retains the event and node inspector behavior.
+
+## Approvals, Steering, and Cancellation
+
+OMP and Pi bridge valid upstream extension UI dialogs (`confirm`, `select`, `input`, and `editor`) to the Dashboard approval gate. The runtime waits for an approved, modified, rejected, or cancelled decision before continuing. A rejected decision rejects the run; cancellation is terminal.
+
+OMP has one additional gate: `tool_execution_start` with `toolName: "hub"` and `op: "wait"`. It is presented as a confirm-style Dashboard approval. Its result is sent upstream with a `steer` command: approval sends `Approved`; modification sends the supplied value when present; rejection and cancellation send a rejection message. The associated hub wait update remains suppressed as stream noise.
+
+Dashboard take-control uses `steer` for active OMP and Pi sessions. Cancelling OMP or Pi sends native `abort` and closes the transport. Cline supports neither steering nor approval and cancels only through `SIGTERM`.
 
 ## Built-in Oracle Subagent
 
-The Agent + Skill Console ships with a built-in oracle advisor exposed at:
+`POST /runs/:runId/oracle/advise` accepts `{ "question": "approve" | "reject" | "modify" | "review" }`. The oracle builds a prompt from the run summary, the last 20 events, and current approval state, then returns a structured recommendation. Recommendation values are constrained to `approve`, `reject`, `modify`, or `review`; confidence is clamped to `[0, 1]`; evidence is parsed as event sequence numbers and artifact URIs.
 
-`
-POST /runs/:runId/oracle/advise
-Body: { "question": "approve" | "reject" | "modify" | "review" }
-`
+| Variable | Effect |
+|---|---|
+| `LLM_PROVIDER` | Empty or `mock` selects the deterministic offline provider. `openai-compatible` selects the OpenAI-compatible provider. |
+| `OPENAI_API_KEY` | Required to activate the OpenAI-compatible provider. If absent, the application safely falls back to the deterministic mock provider. |
+| `OPENAI_BASE_URL` | Optional API base URL for the OpenAI-compatible provider. |
+| `OPENAI_MODEL` | Optional model override; default: `gpt-4o-mini`. |
 
-The oracle builds a prompt from the run summary + last 20 events + current approval state, sends it to a configurable LLM provider, and parses the response into a structured recommendation. Parsing enforces:
-
-- RECOMMENDATION ∈ {approve, reject, modify, review} (defaults to eview)
-- CONFIDENCE clamped to [0, 1]
-- RATIONALE returned verbatim when present
-- EVIDENCE split on commas / whitespace into event sequence numbers + artifact URIs
-
-Provider selection via env (LLM_PROVIDER=mock|minimax):
-
-- mock — always-available deterministic canned response. Default.
-- minimax — MinimaxProvider (OpenAI-compatible) targeting https://api.MiniMax.chat/v1 with model MiniMax-M3 by default. Set MINIMAX_API_KEY=... to enable; if the key is missing we transparently fall back to mock to keep the dashboard healthy.
-
-The dashboard renders the oracle advice inline inside the ApprovalCard (and on TerminalCard via the RECONSULT ORACLE button) so the operator sees the recommendation alongside the runtime evidence.
+Never put credentials, private endpoint values, or unredacted provider responses in source control, events, artifacts, or this document.
 
 ## Protocol Notes for New Adapters
 
-Add a new UpstreamAdapter:
-
-1. Implement PipelineRuntime.execute(RuntimeContext) — emit generic EventInputs via context.emit.
-2. Wire your upstream command ACK into the RuntimeManager.command() path if HITL semantics apply (the runtime only triggers HITL when your adapter calls context.requestApproval).
-3. Add a UpstreamTransport factory or reuse StdioJsonlTransport for JSON-over-stdio harnesses.
-4. Register the adapter in src/upstream/index.ts's createUpstreamAdapter(id, options) switch and listUpstreamAdapters().
-5. Append the new id to RunMode in src/contracts.ts.
-6. Add env wiring in src/server.ts so the adapter only mounts when the relevant binary is detected.
+1. Implement `PipelineRuntime.execute(RuntimeContext)` and emit generic `EventInput` values through `context.emit`.
+2. Add control plumbing only when the upstream protocol supports it; HITL is triggered only if the adapter calls `context.requestApproval`.
+3. Reuse `StdioJsonlTransport` for JSON-over-stdio protocols, or provide an equivalent transport implementation.
+4. Register the adapter in `src/upstream/index.ts`, append its mode to `RunMode` in `src/contracts.ts`, and add startup configuration in `src/server.ts`.
+5. Add fake-stream integration coverage for normalization, ordering, completion, cancellation, and supported controls before connecting a real runtime.
